@@ -10,6 +10,7 @@ eventos <- tibble::tibble(
   , festejados = c("Iván", "Gabi")
   , no_participan = c("", "")
 )
+transf <- list(nombre = "Nombre de prueba", banco = "Banco de prueba")
 
 # 2. Redondeo ------
 test_that("redondea la mitad hacia arriba, no al par como round()", {
@@ -31,88 +32,67 @@ test_that("el festejado no paga su regalo pero sí el del otro", {
 })
 
 test_that("varios festejados y gente que no participa", {
-  ev <- tibble::tibble(
-    evento = "Matrimonio"
-    , monto = 30000
-    , festejados = "Gabi; Iván"
-    , no_participan = "Juli"
-  )
+  ev <- tibble::tibble(evento = "Matrimonio", monto = 30000, festejados = "Gabi; Iván", no_participan = "Juli")
   d <- calcular_reparto(personas, ev)
   expect_equal(unique(d$n_pagadores), 7)
-  expect_equal(sum(d$aporte > 0), 7)
-  expect_equal(d$rol[d$persona == "Juli"], "no participa")
+  expect_equal(sum(d$paga), 7)
 })
 
-test_that("el resumen cuadra con el detalle", {
-  d <- calcular_reparto(personas, eventos)
-  r <- resumen_eventos(d, eventos)
-  expect_equal(r$recaudado, c(2444 * 9, 2667 * 9))
-  expect_equal(r$diferencia, r$recaudado - r$monto)
-})
-
-# 4. Errores ------
 test_that("avisa errores de ingreso", {
   ev_mal <- eventos
   ev_mal$festejados[1] <- "Ivana"
   expect_error(calcular_reparto(personas, ev_mal), "no están en la lista")
   expect_error(calcular_reparto(c(personas, "Ana"), eventos), "repetidas")
-
   ev_todos <- eventos[1, ]
   ev_todos$no_participan <- unir_nombres(setdiff(personas, "Iván"))
   expect_error(calcular_reparto(personas, ev_todos), "no queda nadie")
 })
 
-# 5. Estado y pagos ------
-test_that("marcar y desmarcar pagos", {
-  e <- nuevo_estado(personas, eventos)
-  expect_false(any(e$pagos$pagado))
+# 4. Acusete ------
+test_that("faltan por transferir: solo quien debe algo y no ha transferido", {
+  d <- calcular_reparto(personas, eventos)
+  expect_equal(faltan_por_transferir(d, setdiff(personas, c("Bea", "Dani"))), c("Bea", "Dani"))
+  expect_equal(texto_faltan(c("Bea", "Dani")), "Faltan por transferir: Bea, Dani")
+  expect_equal(texto_faltan(character(0)), "Todos transfirieron")
 
-  e <- marcar_pago(e, "Dani", TRUE, fecha = "03-12-2026 16:00")
-  expect_true(e$pagos$pagado[e$pagos$persona == "Dani"])
-  expect_equal(e$pagos$fecha[e$pagos$persona == "Dani"], "03-12-2026 16:00")
-
-  e <- marcar_pago(e, "Dani", FALSE)
-  expect_false(e$pagos$pagado[e$pagos$persona == "Dani"])
-  expect_equal(e$pagos$fecha[e$pagos$persona == "Dani"], "")
-
-  expect_error(marcar_pago(e, "Pepe"), "no está en la lista")
+  # Quien no paga nada no aparece aunque no haya transferido
+  ev <- tibble::tibble(evento = "Regalo Ana", monto = 9000, festejados = "Ana", no_participan = "")
+  d2 <- calcular_reparto(personas, ev)
+  expect_false("Ana" %in% faltan_por_transferir(d2, character(0)))
 })
 
-test_that("al cambiar personas se conservan los pagos de quienes siguen", {
-  e <- nuevo_estado(personas, eventos) %>% marcar_pago("Juli", TRUE)
-  e2 <- nuevo_estado(c(setdiff(personas, "Ana"), "Nueva"), eventos, pagos = e$pagos)
-  expect_true(e2$pagos$pagado[e2$pagos$persona == "Juli"])
-  expect_false(e2$pagos$pagado[e2$pagos$persona == "Nueva"])
-  expect_false("Ana" %in% e2$pagos$persona)
-})
-
-# 6. Excel ------
-test_that("exportar y volver a cargar da el mismo estado", {
+# 5. Excel ------
+test_that("exportar y volver a leer da lo mismo", {
   archivo <- tempfile(fileext = ".xlsx")
-  transf <- tibble::tibble(campo = "Banco", valor = "Banco de prueba")
-  e <- nuevo_estado(personas, eventos, -1) %>% marcar_pago("Caro", TRUE, fecha = "x")
-  exportar_excel(e, archivo, transf)
+  exportar_excel(personas, eventos, 0, archivo, transferidos = c("Ana", "Bea"), transferencia = transf)
 
-  cfg <- leer_config(archivo)
+  cfg <- leer_excel(archivo)
   expect_equal(cfg$personas, personas)
-  expect_equal(cfg$digitos, -1)
-  expect_equal(cfg$pagos, e$pagos)
-  expect_equal(
-    calcular_reparto(cfg$personas, cfg$eventos, cfg$digitos)
-    , calcular_reparto(personas, eventos, -1)
-  )
+  expect_equal(cfg$eventos, eventos)
+  expect_equal(cfg$transferidos, c("Ana", "Bea"))
+
+  hoja <- readxl::read_excel(archivo, sheet = "Hoja1", col_names = FALSE, col_types = "text", .name_repair = "minimal")
+  expect_equal(as.character(unlist(hoja[1, 1:5])), c("Persona", "Regalo Iván", "Regalo Gabi", "Total a transferir", "Transferido"))
+  expect_equal(hoja[[1]][length(personas) + 2], "Total")
 })
 
-# 7. Almacén local ------
-test_that("guardar y leer en la carpeta local", {
-  source(file.path("..", "..", "R", "almacen.R"), chdir = TRUE)
-  withr::local_envvar(REPARTO_ALMACEN = "local", REPARTO_CARPETA = tempfile("cobro_"))
+test_that("lee el Excel con la estructura original (valores en vez de fórmulas)", {
+  archivo <- tempfile(fileext = ".xlsx")
+  wb <- openxlsx::createWorkbook()
+  openxlsx::addWorksheet(wb, "Hoja1")
+  original <- data.frame(
+    Persona = c("Ana", "Bea", "Iván", "Total")
+    , `Regalo Iván` = c(5000, 5000, 0, 10000)
+    , `Total a transferir` = c(5000, 5000, 0, 10000)
+    , Transferido = c("si", "no", "si", NA)
+    , check.names = FALSE
+  )
+  openxlsx::writeData(wb, "Hoja1", original)
+  openxlsx::saveWorkbook(wb, archivo)
 
-  expect_null(leer_estado())
-  guardar_estado(nuevo_estado(personas, eventos))
-  guardar_pago("Ema", TRUE)
-
-  e <- leer_estado()
-  expect_true(e$pagos$pagado[e$pagos$persona == "Ema"])
-  expect_equal(sum(e$pagos$pagado), 1)
+  cfg <- leer_excel(archivo)
+  expect_equal(cfg$personas, c("Ana", "Bea", "Iván"))
+  expect_equal(cfg$eventos$festejados, "Iván")
+  expect_equal(cfg$eventos$monto, 10000)
+  expect_equal(cfg$transferidos, c("Ana", "Iván"))
 })

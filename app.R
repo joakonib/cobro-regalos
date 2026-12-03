@@ -1,17 +1,12 @@
-# Cobro de regalos: reparto entre compañeros de trabajo y registro de pagos
+# Cobro de regalos: reparte regalos entre compañeros y exporta el Excel de cobro
 # Ejecutar desde la carpeta del proyecto: shiny::runApp()
 
 # 1. Paquetes y funciones ------
 pacman::p_load(shiny, bslib)
 source("R/reparto.R")
-source("R/almacen.R")
-cargar_renviron()
 
-# 2. Configuración ------
-clave_admin <- Sys.getenv("REPARTO_CLAVE")
-intervalo_refresco <- if (almacen_tipo() == "local") 2000 else 5000
-
-estado_ejemplo <- nuevo_estado(
+# 2. Configuración inicial ------
+ejemplo <- list(
   personas = c("Ana", "Bea", "Caro", "Dani", "Ema", "Fede", "Gabi", "Hugo", "Iván", "Juli")
   , eventos = tibble::tibble(
       evento = c("Regalo Iván", "Regalo Gabi")
@@ -19,7 +14,7 @@ estado_ejemplo <- nuevo_estado(
       , festejados = c("Iván", "Gabi")
       , no_participan = c("", "")
     )
-  , digitos = 0
+  , transferidos = character(0)
 )
 
 opciones_redondeo <- c(
@@ -29,21 +24,16 @@ opciones_redondeo <- c(
   , "Al mil ($1.000)" = -3
 )
 
-leer_estado_o_ejemplo <- function() {
-  tryCatch(
-    leer_estado() %||% estado_ejemplo
-    , error = function(e) {
-        warning("No se pudo leer el estado guardado: ", conditionMessage(e))
-        estado_ejemplo
-      }
-  )
-}
+etiquetas_transferencia <- c(
+  "nombre" = "Nombre"
+  , "rut" = "RUT"
+  , "banco" = "Banco"
+  , "tipo_cuenta" = "Tipo de cuenta"
+  , "numero_cuenta" = "N° de cuenta"
+  , "correo" = "Correo"
+)
 
-# 3. Ayudas de formato ------
-formato_pesos <- function(x) {
-  signo <- ifelse(x < 0, "-$", "$")
-  paste0(signo, format(abs(round(x)), big.mark = ".", decimal.mark = ",", scientific = FALSE, trim = TRUE))
-}
+transferencia_inicial <- transferencia_renviron()
 
 # Tabla HTML simple; columnas_pesos se muestran como $
 tabla_html <- function(df, columnas_pesos = character(0), fila_total = FALSE) {
@@ -73,313 +63,120 @@ tabla_html <- function(df, columnas_pesos = character(0), fila_total = FALSE) {
   )
 }
 
-boton_pago <- function(persona, pagado) {
-  accion <- sprintf(
-    "Shiny.setInputValue('marcar_pago', {persona: %s, pagado: %s}, {priority: 'event'})"
-    , jsonlite::toJSON(persona, auto_unbox = TRUE)
-    , if (pagado) "false" else "true"
-  )
-  if (pagado) {
-    tags$button(class = "btn btn-sm btn-outline-secondary", onclick = accion, "Deshacer")
-  } else {
-    tags$button(class = "btn btn-sm btn-success", onclick = accion, "Ya pagué")
-  }
-}
-
-evento_vacio <- function(i) {
-  list(evento = paste("Evento", i), monto = NA_real_, festejados = "", no_participan = "")
-}
-
-# 4. UI ------
-ui <- function(req) {
-  estado <- leer_estado_o_ejemplo()
-
-  page_navbar(
-    title = "Cobro de regalos"
-    , theme = bs_theme(version = 5, bootswatch = "flatly")
-    , fillable = FALSE
-
-    # 4.1 Pagos (para todos) ------
-    , nav_panel(
-        "Pagos"
-        , layout_columns(
-            col_widths = c(8, 4)
-            , card(
-                card_header("¿Ya pagaste? Busca tu nombre")
-                , uiOutput("progreso")
-                , uiOutput("tabla_pagos")
-              )
-            , div(
-                uiOutput("transferencia_ui")
-                , card(
-                    card_header("Resumen por evento")
-                    , uiOutput("resumen_pagos")
-                  )
-                , downloadButton("descargar", "Descargar Excel", class = "btn-outline-primary w-100")
-              )
-          )
-      )
-
-    # 4.2 Configurar (organizador) ------
-    , nav_panel(
-        "Configurar"
-        , conditionalPanel(
-            "!output.admin_ok"
-            , card(
-                class = "mx-auto mt-4"
-                , style = "max-width: 360px;"
-                , card_header("Solo para quien organiza")
-                , passwordInput("clave", "Clave")
-                , actionButton("entrar", "Entrar", class = "btn-primary")
-              )
-          )
-        , conditionalPanel(
-            "output.admin_ok"
-            , layout_sidebar(
-                sidebar = sidebar(
-                  width = 330
-                  , selectizeInput(
-                      "personas"
-                      , "Personas"
-                      , choices = estado$personas
-                      , selected = estado$personas
-                      , multiple = TRUE
-                      , options = list(
-                          create = TRUE
-                          , persist = FALSE
-                          , plugins = list("remove_button")
-                          , placeholder = "Escribe un nombre y presiona Enter"
-                        )
-                    )
-                  , p(class = "text-muted small mt-n2", "Escribe un nombre y Enter para agregar; la ✕ para sacar.")
-                  , numericInput("n_eventos", "Número de eventos", value = nrow(estado$eventos), min = 1, max = 30)
-                  , selectInput(
-                      "digitos"
-                      , "Redondear la cuota (mitad hacia arriba)"
-                      , choices = opciones_redondeo
-                      , selected = estado$digitos
-                    )
-                  , actionButton("guardar", "Guardar y publicar", class = "btn-primary", icon = icon("floppy-disk"))
-                  , actionButton("reiniciar_pagos", "Reiniciar pagos", class = "btn-outline-danger btn-sm")
-                  , hr()
-                  , fileInput(
-                      "cargar"
-                      , "Cargar un Excel exportado"
-                      , accept = ".xlsx"
-                      , buttonLabel = "Buscar..."
-                      , placeholder = "Ningún archivo"
-                    )
+# 3. UI ------
+ui <- page_sidebar(
+  title = "Cobro de regalos"
+  , theme = bs_theme(version = 5, bootswatch = "flatly")
+  , sidebar = sidebar(
+      width = 340
+      , fileInput(
+          "cargar"
+          , "Seguir desde un Excel de cobro (opcional)"
+          , accept = ".xlsx"
+          , buttonLabel = "Buscar..."
+          , placeholder = "Ningún archivo"
+        )
+      , selectizeInput(
+          "personas"
+          , "Personas"
+          , choices = ejemplo$personas
+          , selected = ejemplo$personas
+          , multiple = TRUE
+          , options = list(
+              create = TRUE
+              , persist = FALSE
+              , plugins = list("remove_button")
+              , placeholder = "Escribe un nombre y presiona Enter"
+            )
+        )
+      , p(class = "text-muted small mt-n2", "Escribe un nombre y Enter para agregar; la ✕ para sacar.")
+      , selectizeInput(
+          "transferidos"
+          , "Ya transfirieron"
+          , choices = ejemplo$personas
+          , selected = ejemplo$transferidos
+          , multiple = TRUE
+          , options = list(plugins = list("remove_button"), placeholder = "Nadie todavía")
+        )
+      , selectInput(
+          "digitos"
+          , "Redondear la cuota (mitad hacia arriba)"
+          , choices = opciones_redondeo
+          , selected = 0
+        )
+      , accordion(
+          open = FALSE
+          , accordion_panel(
+              "Datos de transferencia"
+              , icon = icon("building-columns")
+              , purrr::imap(
+                  etiquetas_transferencia
+                  , ~ textInput(paste0("tr_", .y), .x, value = transferencia_inicial[[.y]])
                 )
-                , p(
-                    class = "text-muted small"
-                    , "Los festejados y quienes no participan no pagan ese evento; el monto se divide entre el resto. "
-                    , "Los cambios se ven en 'Pagos' recién al presionar 'Guardar y publicar'."
-                  )
-                , div(id = "contenedor_eventos", class = "d-flex flex-wrap gap-3 mb-3")
-                , card(
-                    card_header("Vista previa: cuánto pone cada persona")
-                    , uiOutput("tabla_preview")
-                  )
-                , card(
-                    card_header("Vista previa: resumen por evento")
-                    , uiOutput("resumen_preview")
-                  )
-              )
-          )
-      )
-  )
-}
+            )
+        )
+      , downloadButton("descargar", "Descargar Excel", class = "btn-success")
+    )
+  , uiOutput("acusete")
+  , div(
+      class = "d-flex align-items-center justify-content-between"
+      , h5(class = "mb-0", "Regalos")
+      , div(
+          class = "d-flex gap-2"
+          , actionButton("nuevo_cobro", "Nuevo cobro", icon = icon("rotate"), class = "btn-outline-secondary btn-sm")
+          , actionButton("agregar", "Agregar regalo", icon = icon("plus"), class = "btn-primary btn-sm")
+        )
+    )
+  , p(class = "text-muted small", "Los festejados y quienes no participan no pagan ese regalo; el monto se divide entre el resto.")
+  , div(id = "contenedor_regalos", class = "d-flex flex-wrap gap-3 mb-2")
+  , card(
+      card_header("Cuánto pone cada persona")
+      , uiOutput("tabla")
+    )
+  , card(
+      card_header("Resumen por regalo")
+      , uiOutput("resumen")
+    )
+)
 
-# 5. Server ------
+# 4. Server ------
 server <- function(input, output, session) {
 
-  # 5.1 Estado compartido ------
-  # Lo guardado (personas, eventos, pagos). Se refresca solo si alguien cambia algo.
-  estado_guardado <- reactivePoll(
-    intervalo_refresco
-    , session
-    , checkFunc = firma_estado
-    , valueFunc = leer_estado_o_ejemplo
-  )
-  estado_actual <- reactiveVal(NULL)
-  observeEvent(estado_guardado(), estado_actual(estado_guardado()))
+  # 4.1 Regalos dinámicos ------
+  # Cada tarjeta tiene un número k; "activos" guarda las que están en pantalla
+  activos <- reactiveVal(integer(0))
+  contador <- reactiveVal(0)
 
-  calculo_guardado <- reactive({
-    req(estado_actual())
-    e <- estado_actual()
-    tryCatch(calcular_reparto(e$personas, e$eventos, e$digitos), error = function(err) err)
-  })
-
-  # 5.2 Pestaña Pagos ------
-  output$progreso <- renderUI({
-    d <- calculo_guardado()
-    validate(need(!inherits(d, "error"), "El reparto guardado tiene un error; revisa 'Configurar'."))
-    pagos <- estado_actual()$pagos
-    totales <- d %>% dplyr::group_by(persona) %>% dplyr::summarise(total = sum(aporte))
-    deben <- totales %>% dplyr::filter(total > 0)
-    pagaron <- deben %>% dplyr::filter(persona %in% pagos$persona[pagos$pagado])
-    meta <- sum(deben$total)
-    juntado <- sum(pagaron$total)
-    pct <- if (meta > 0) round(100 * juntado / meta) else 0
-
-    tagList(
-      p(
-        class = "mb-1"
-        , strong(nrow(pagaron)), " de ", strong(nrow(deben)), " personas pagaron · "
-        , strong(formato_pesos(juntado)), " de ", formato_pesos(meta)
-      )
-      , div(
-          class = "progress mb-3"
-          , style = "height: 10px;"
-          , div(class = "progress-bar bg-success", style = paste0("width: ", pct, "%"))
-        )
-    )
-  })
-
-  output$tabla_pagos <- renderUI({
-    d <- calculo_guardado()
-    req(!inherits(d, "error"))
-    pagos <- estado_actual()$pagos
-    tabla <- tabla_reparto(d)
-
-    filas <- purrr::map(seq_len(nrow(tabla)), function(i) {
-      persona <- tabla$Persona[i]
-      total <- tabla$Total[i]
-      pagado <- isTRUE(pagos$pagado[pagos$persona == persona])
-      fecha <- pagos$fecha[pagos$persona == persona]
-
-      estado_celda <- if (total == 0) {
-        span(class = "text-muted", "No paga")
-      } else if (pagado) {
-        span(class = "badge text-bg-success", paste("Pagado", fecha))
-      } else {
-        span(class = "badge text-bg-warning", "Pendiente")
-      }
-
-      tags$tr(
-        class = if (pagado) "table-success" else NULL
-        , tags$td(strong(persona))
-        , purrr::map(names(tabla)[-c(1, ncol(tabla))], ~ tags$td(class = "text-end", formato_pesos(tabla[[.x]][i])))
-        , tags$td(class = "text-end fw-bold", formato_pesos(total))
-        , tags$td(estado_celda)
-        , tags$td(if (total > 0) boton_pago(persona, pagado))
-      )
-    })
-
-    div(
-      class = "table-responsive"
-      , tags$table(
-          class = "table table-sm align-middle mb-0"
-          , tags$thead(tags$tr(
-              tags$th("Persona")
-              , purrr::map(names(tabla)[-c(1, ncol(tabla))], ~ tags$th(class = "text-end", .x))
-              , tags$th(class = "text-end", "Total")
-              , tags$th("Estado")
-              , tags$th("")
-            ))
-          , tags$tbody(filas)
-        )
-    )
-  })
-
-  output$resumen_pagos <- renderUI({
-    d <- calculo_guardado()
-    req(!inherits(d, "error"))
-    resumen_eventos(d, estado_actual()$eventos) %>%
-      dplyr::transmute(Evento = evento, Monto = monto, Cuota = cuota, `Pagan` = n_pagadores) %>%
-      tabla_html(columnas_pesos = c("Monto", "Cuota"))
-  })
-
-  observeEvent(input$marcar_pago, {
-    persona <- input$marcar_pago$persona
-    pagado <- isTRUE(input$marcar_pago$pagado)
-    nuevo <- tryCatch(
-      guardar_pago(persona, pagado)
-      , error = function(e) {
-          showNotification(conditionMessage(e), type = "error")
-          NULL
-        }
-    )
-    req(nuevo)
-    estado_actual(nuevo)
-    showNotification(
-      if (pagado) paste0("¡Gracias, ", persona, "! Quedó registrado.") else paste0("Se desmarcó el pago de ", persona, ".")
-      , type = "message"
-    )
-  })
-
-  transferencia <- datos_transferencia()
-
-  output$transferencia_ui <- renderUI({
-    if (nrow(transferencia) == 0) return(NULL)
-    card(
-      card_header("Datos para transferir")
-      , tags$dl(
-          class = "small mb-0"
-          , purrr::map2(transferencia$campo, transferencia$valor, ~ tagList(tags$dt(.x), tags$dd(.y)))
-        )
-    )
-  })
-
-  output$descargar <- downloadHandler(
-    filename = function() paste0("cobro_regalos_", Sys.Date(), ".xlsx")
-    , content = function(file) {
-        exportar_excel(estado_actual(), file, transferencia)
-      }
-  )
-
-  # 5.3 Acceso a Configurar ------
-  admin_ok <- reactiveVal(!nzchar(clave_admin))
-  output$admin_ok <- reactive(admin_ok())
-  outputOptions(output, "admin_ok", suspendWhenHidden = FALSE)
-
-  observeEvent(input$entrar, {
-    if (identical(input$clave, clave_admin)) {
-      admin_ok(TRUE)
-    } else {
-      showNotification("Clave incorrecta", type = "error")
-    }
-  })
-
-  # 5.4 Configurar: eventos dinámicos ------
-  # estado_config: de dónde salen los valores iniciales de las tarjetas.
-  # version cambia al cargar un Excel, para crear las tarjetas de nuevo.
-  estado_config <- reactiveVal(isolate(leer_estado_o_ejemplo()))
-  version <- reactiveVal(0)
-  n_render <- reactiveVal(0)
-  pagos_cargados <- reactiveVal(NULL)
-
-  id_ev <- function(campo, i, v = isolate(version())) paste0("ev", v, "_", campo, "_", i)
+  id_ev <- function(campo, k) paste0("ev_", campo, "_", k)
 
   personas <- reactive(trimws(input$personas %||% character(0)))
 
-  evento_inicial <- function(i) {
-    ev <- isolate(estado_config())$eventos
-    if (i <= nrow(ev)) as.list(ev[i, ]) else evento_vacio(i)
-  }
-
-  tarjeta_evento <- function(i, v, ev, opciones) {
+  tarjeta_regalo <- function(k, ev, opciones) {
     festejados <- separar_nombres(ev$festejados)
     no_participan <- separar_nombres(ev$no_participan)
     opciones <- unique(c(opciones, festejados, no_participan))
 
     div(
-      id = paste0("tarjeta_", v, "_", i)
-      , style = "flex: 1 1 260px; max-width: 360px;"
+      id = paste0("tarjeta_", k)
+      , style = "flex: 1 1 260px; max-width: 340px;"
       , card(
-          card_header(paste("Evento", i))
-          , textInput(id_ev("nombre", i, v), "Nombre", value = ev$evento)
-          , numericInput(id_ev("monto", i, v), "Monto total ($)", value = ev$monto, min = 0, step = 1000)
+          card_header(
+            class = "d-flex justify-content-between align-items-center"
+            , span(icon("gift"), " Regalo")
+            , actionButton(id_ev("quitar", k), NULL, icon = icon("xmark"), class = "btn-sm btn-outline-danger", title = "Quitar regalo")
+          )
           , selectizeInput(
-              id_ev("festejados", i, v)
-              , "Festejado(s): no pagan"
+              id_ev("festejados", k)
+              , "¿Para quién?"
               , choices = opciones
               , selected = festejados
               , multiple = TRUE
             )
+          , textInput(id_ev("nombre", k), "Nombre de la columna", value = ev$evento)
+          , numericInput(id_ev("monto", k), "Monto total ($)", value = ev$monto, min = 0, step = 1000)
           , selectizeInput(
-              id_ev("no_participan", i, v)
-              , "No participan"
+              id_ev("no_participan", k)
+              , "No participan (opcional)"
               , choices = opciones
               , selected = no_participan
               , multiple = TRUE
@@ -388,49 +185,158 @@ server <- function(input, output, session) {
     )
   }
 
-  # Agrega o quita tarjetas sin tocar las que ya existen
-  observeEvent(list(input$n_eventos, version()), {
-    n <- input$n_eventos
-    req(is.numeric(n), !is.na(n), n >= 1)
-    n <- min(floor(n), 30)
-    v <- version()
-    actual <- n_render()
+  # Lo elegido en festejados / no participan de cada tarjeta, guardado en el servidor.
+  # (Si se usara solo input[[id]], al cargar un Excel se pierde: la tarjeta recién
+  # creada todavía no informa su valor cuando se actualiza la lista de personas.)
+  seleccion <- new.env()
 
-    if (n > actual) {
-      for (i in (actual + 1):n) {
-        insertUI(
-          "#contenedor_eventos"
-          , where = "beforeEnd"
-          , ui = tarjeta_evento(i, v, evento_inicial(i), isolate(personas()))
-        )
+  agregar_tarjeta <- function(ev) {
+    k <- isolate(contador()) + 1
+    contador(k)
+    seleccion[[id_ev("festejados", k)]] <- separar_nombres(ev$festejados)
+    seleccion[[id_ev("no_participan", k)]] <- separar_nombres(ev$no_participan)
+    insertUI(
+      "#contenedor_regalos"
+      , where = "beforeEnd"
+      , ui = tarjeta_regalo(k, ev, isolate(personas()))
+    )
+    activos(c(isolate(activos()), k))
+
+    for (campo in c("festejados", "no_participan")) {
+      local({
+        id <- id_ev(campo, k)
+        observeEvent(input[[id]], {
+          seleccion[[id]] <- input[[id]] %||% character(0)
+        }, ignoreInit = TRUE, ignoreNULL = FALSE)
+      })
+    }
+
+    # Quitar esta tarjeta
+    observeEvent(input[[id_ev("quitar", k)]], {
+      removeUI(paste0("#tarjeta_", k))
+      activos(setdiff(activos(), k))
+    }, ignoreInit = TRUE, once = TRUE)
+
+    # Al elegir festejado, sugerir el nombre de la columna si no lo han cambiado
+    observeEvent(input[[id_ev("festejados", k)]], {
+      nombre <- input[[id_ev("nombre", k)]] %||% ""
+      fest <- input[[id_ev("festejados", k)]]
+      if (length(fest) > 0 && (nombre == "" || grepl("^Regalo( |$)", nombre))) {
+        updateTextInput(session, id_ev("nombre", k), value = paste("Regalo", paste(fest, collapse = " y ")))
       }
+    }, ignoreInit = TRUE, ignoreNULL = FALSE)
+  }
+
+  quitar_todas <- function() {
+    for (k in isolate(activos())) removeUI(paste0("#tarjeta_", k))
+    activos(integer(0))
+  }
+
+  # Tarjetas iniciales
+  observeEvent(TRUE, {
+    for (i in seq_len(nrow(ejemplo$eventos))) agregar_tarjeta(as.list(ejemplo$eventos[i, ]))
+  }, once = TRUE)
+
+  regalo_vacio <- list(evento = "Regalo", monto = NA_real_, festejados = "", no_participan = "")
+
+  nuevo_cobro <- function() {
+    quitar_todas()
+    updateSelectizeInput(session, "transferidos", selected = character(0))
+    agregar_tarjeta(regalo_vacio)
+  }
+
+  # Si ya hay transferencias, agregar un regalo cambiaría lo que deben: preguntar
+  observeEvent(input$agregar, {
+    if (length(input$transferidos) == 0) {
+      agregar_tarjeta(regalo_vacio)
+      return()
     }
-    if (n < actual) {
-      for (i in actual:(n + 1)) removeUI(paste0("#tarjeta_", v, "_", i))
-    }
-    n_render(n)
+    showModal(modalDialog(
+      title = "Este cobro ya tiene transferencias"
+      , p(length(input$transferidos), " persona(s) ya transfirieron lo de este cobro.")
+      , p(
+          strong("Cobro nuevo (recomendado): "), "deja los regalos actuales en el Excel que ya descargaste "
+          , "y empieza otro solo con el regalo nuevo. Se mantienen las personas y los datos de transferencia."
+        )
+      , p(
+          strong("Agregar a este cobro: "), "el total de cada persona incluirá todos los regalos "
+          , "y todos vuelven a quedar como pendientes."
+        )
+      , footer = tagList(
+          modalButton("Cancelar")
+          , actionButton("agregar_mismo", "Agregar a este cobro", class = "btn-outline-secondary")
+          , actionButton("agregar_nuevo", "Cobro nuevo", class = "btn-primary")
+        )
+      , easyClose = TRUE
+    ))
   })
 
-  # Si cambia la lista de personas, actualizar opciones sin perder lo elegido
-  observeEvent(personas(), {
-    for (i in seq_len(n_render())) {
-      for (campo in c("festejados", "no_participan")) {
-        id <- id_ev(campo, i)
-        elegido <- if (id %in% names(input)) input[[id]] else separar_nombres(evento_inicial(i)[[campo]])
-        updateSelectizeInput(
-          session
-          , id
-          , choices = personas()
-          , selected = intersect(elegido, personas())
+  observeEvent(input$agregar_nuevo, {
+    removeModal()
+    nuevo_cobro()
+  })
+
+  observeEvent(input$agregar_mismo, {
+    removeModal()
+    updateSelectizeInput(session, "transferidos", selected = character(0))
+    agregar_tarjeta(regalo_vacio)
+  })
+
+  observeEvent(input$nuevo_cobro, {
+    showModal(modalDialog(
+      title = "¿Empezar un cobro nuevo?"
+      , "Se quitan los regalos y las transferencias marcadas. Se mantienen las personas y los datos de transferencia. "
+      , "Descarga antes el Excel si lo necesitas."
+      , footer = tagList(
+          modalButton("Cancelar")
+          , actionButton("confirmar_nuevo", "Empezar cobro nuevo", class = "btn-primary")
         )
+      , easyClose = TRUE
+    ))
+  })
+
+  observeEvent(input$confirmar_nuevo, {
+    removeModal()
+    nuevo_cobro()
+  })
+
+  # Si cambia la lista de personas, actualizar opciones sin perder lo elegido.
+  # Si alguien ya transfirió, quien entra ahora no participa de los regalos existentes
+  # (así no cambian las cuotas que otros ya pagaron).
+  personas_previas <- reactiveVal(ejemplo$personas)
+
+  observeEvent(personas(), {
+    nuevas <- setdiff(personas(), personas_previas())
+    personas_previas(personas())
+    excluir_nuevas <- length(nuevas) > 0 && length(input$transferidos) > 0 && length(activos()) > 0
+
+    for (k in activos()) {
+      for (campo in c("festejados", "no_participan")) {
+        id <- id_ev(campo, k)
+        elegidas <- intersect(seleccion[[id]], personas())
+        if (campo == "no_participan" && excluir_nuevas) elegidas <- union(elegidas, nuevas)
+        seleccion[[id]] <- elegidas
+        updateSelectizeInput(session, id, choices = personas(), selected = elegidas)
       }
     }
+    if (excluir_nuevas) {
+      showNotification(
+        paste0(paste(nuevas, collapse = ", "), " quedó en 'No participan' de los regalos actuales, porque ya hay transferencias. Puedes cambiarlo en cada regalo.")
+        , type = "warning"
+        , duration = 8
+      )
+    }
+    updateSelectizeInput(
+      session, "transferidos"
+      , choices = personas()
+      , selected = intersect(input$transferidos, personas())
+    )
   }, ignoreInit = TRUE)
 
-  # 5.5 Configurar: cargar Excel ------
+  # 4.2 Cargar un Excel de cobro ------
   observeEvent(input$cargar, {
     cfg <- tryCatch(
-      leer_config(input$cargar$datapath)
+      leer_excel(input$cargar$datapath)
       , error = function(e) {
           showNotification(conditionMessage(e), type = "error")
           NULL
@@ -438,60 +344,80 @@ server <- function(input, output, session) {
     )
     req(cfg)
 
-    for (i in seq_len(n_render())) removeUI(paste0("#tarjeta_", version(), "_", i))
-    n_render(0)
-    estado_config(cfg)
-    pagos_cargados(cfg$pagos)
+    quitar_todas()
+    personas_previas(cfg$personas)
     updateSelectizeInput(session, "personas", choices = cfg$personas, selected = cfg$personas)
-    updateNumericInput(session, "n_eventos", value = nrow(cfg$eventos))
-    updateSelectInput(session, "digitos", selected = cfg$digitos)
-    version(version() + 1)
-    showNotification("Excel cargado. Revisa y presiona 'Guardar y publicar'.", type = "message")
+    updateSelectizeInput(session, "transferidos", choices = cfg$personas, selected = cfg$transferidos)
+    for (i in seq_len(nrow(cfg$eventos))) agregar_tarjeta(as.list(cfg$eventos[i, ]))
+    showNotification("Excel cargado. Revisa los regalos y agrega los nuevos.", type = "message")
   })
 
-  # 5.6 Configurar: vista previa ------
-  eventos_form <- reactive({
-    req(n_render() > 0)
-    v <- version()
-
-    purrr::map(seq_len(n_render()), function(i) {
+  # 4.3 Cálculo ------
+  eventos <- reactive({
+    req(length(activos()) > 0)
+    purrr::map(activos(), function(k) {
       tibble::tibble(
-        evento = trimws(input[[id_ev("nombre", i, v)]] %||% "")
-        , monto = as.numeric(input[[id_ev("monto", i, v)]] %||% NA_real_)
-        , festejados = unir_nombres(input[[id_ev("festejados", i, v)]])
-        , no_participan = unir_nombres(input[[id_ev("no_participan", i, v)]])
+        evento = trimws(input[[id_ev("nombre", k)]] %||% "")
+        , monto = as.numeric(input[[id_ev("monto", k)]] %||% NA_real_)
+        , festejados = unir_nombres(input[[id_ev("festejados", k)]])
+        , no_participan = unir_nombres(input[[id_ev("no_participan", k)]])
       )
     }) %>%
       dplyr::bind_rows()
   })
 
-  calculo_form <- reactive({
+  detalle <- reactive({
     tryCatch(
-      calcular_reparto(personas(), eventos_form(), as.numeric(input$digitos))
+      calcular_reparto(personas(), eventos(), as.numeric(input$digitos))
       , error = function(e) e
     )
   })
 
-  calculo_form_ok <- reactive({
-    d <- calculo_form()
+  detalle_ok <- reactive({
+    d <- detalle()
     validate(need(!inherits(d, "error"), if (inherits(d, "error")) conditionMessage(d)))
     d
   })
 
-  output$tabla_preview <- renderUI({
-    tabla <- tabla_reparto(calculo_form_ok())
-    total <- tabla %>%
-      dplyr::summarise(dplyr::across(-Persona, sum)) %>%
-      dplyr::mutate(Persona = "Total", .before = 1)
-    tabla_html(dplyr::bind_rows(tabla, total), columnas_pesos = names(tabla)[-1], fila_total = TRUE)
+  transferencia <- reactive({
+    names(etiquetas_transferencia) %>%
+      purrr::set_names() %>%
+      purrr::map(~ input[[paste0("tr_", .x)]] %||% "")
   })
 
-  output$resumen_preview <- renderUI({
-    resumen_eventos(calculo_form_ok(), eventos_form()) %>%
+  # 4.4 Salidas ------
+  output$acusete <- renderUI({
+    d <- detalle()
+    req(!inherits(d, "error"))
+    faltan <- faltan_por_transferir(d, input$transferidos)
+    div(
+      class = paste("alert mb-3", if (length(faltan) > 0) "alert-danger" else "alert-success")
+      , icon(if (length(faltan) > 0) "triangle-exclamation" else "circle-check")
+      , " ", strong(texto_faltan(faltan))
+    )
+  })
+
+  output$tabla <- renderUI({
+    d <- detalle_ok()
+    tabla <- tabla_reparto(d)
+    total <- tibble::tibble(Persona = "Total") %>%
+      dplyr::bind_cols(
+        resumen_eventos(d, eventos()) %>%
+          dplyr::select(evento, monto) %>%
+          tidyr::pivot_wider(names_from = evento, values_from = monto)
+      ) %>%
+      dplyr::mutate(`Total a transferir` = rowSums(dplyr::across(-Persona)))
+
+    tabla %>%
+      dplyr::mutate(Transferido = dplyr::if_else(Persona %in% input$transferidos, "si", "no")) %>%
+      dplyr::bind_rows(total %>% dplyr::mutate(Transferido = "")) %>%
+      tabla_html(columnas_pesos = setdiff(names(tabla), "Persona"), fila_total = TRUE)
+  })
+
+  output$resumen <- renderUI({
+    resumen_eventos(detalle_ok(), eventos()) %>%
       dplyr::rename(
-        Evento = evento
-        , Festejados = festejados
-        , `No participan` = no_participan
+        Regalo = evento
         , Monto = monto
         , `N° que pagan` = n_pagadores
         , Cuota = cuota
@@ -501,61 +427,25 @@ server <- function(input, output, session) {
       tabla_html(columnas_pesos = c("Monto", "Cuota", "Recaudado", "Diferencia"))
   })
 
-  # 5.7 Configurar: guardar y reiniciar ------
-  observeEvent(input$guardar, {
-    req(admin_ok())
-    d <- calculo_form()
-    if (inherits(d, "error")) {
-      showNotification(conditionMessage(d), type = "error")
-      return()
-    }
-
-    # Conserva los pagos ya marcados (o los del Excel cargado)
-    pagos_base <- pagos_cargados() %||% tryCatch(leer_estado()$pagos, error = function(e) NULL)
-    nuevo <- nuevo_estado(personas(), eventos_form(), as.numeric(input$digitos), pagos_base)
-
-    ok <- tryCatch(
-      {
-        guardar_estado(nuevo)
-        TRUE
-      }
-      , error = function(e) {
-          showNotification(paste("No se pudo guardar:", conditionMessage(e)), type = "error")
-          FALSE
+  output$descargar <- downloadHandler(
+    filename = function() paste0("cobro_regalos_", Sys.Date(), ".xlsx")
+    , content = function(file) {
+        d <- detalle()
+        if (inherits(d, "error")) {
+          showNotification(conditionMessage(d), type = "error")
+          req(FALSE)
         }
-    )
-    req(ok)
-    pagos_cargados(NULL)
-    estado_actual(nuevo)
-    showNotification("Guardado. Ya se ve en 'Pagos'.", type = "message")
-  })
-
-  observeEvent(input$reiniciar_pagos, {
-    req(admin_ok())
-    showModal(modalDialog(
-      title = "¿Reiniciar pagos?"
-      , "Todas las personas quedarán como pendientes."
-      , footer = tagList(
-          modalButton("Cancelar")
-          , actionButton("confirmar_reinicio", "Sí, reiniciar", class = "btn-danger")
+        exportar_excel(
+          personas()
+          , eventos()
+          , as.numeric(input$digitos)
+          , file
+          , transferidos = input$transferidos
+          , transferencia = transferencia()
         )
-    ))
-  })
-
-  observeEvent(input$confirmar_reinicio, {
-    req(admin_ok())
-    removeModal()
-    e <- leer_estado()
-    if (is.null(e)) {
-      showNotification("Todavía no hay un reparto guardado.", type = "warning")
-      return()
-    }
-    e$pagos <- normalizar_pagos(NULL, e$personas)
-    guardar_estado(e, hojas = "Pagos")
-    estado_actual(e)
-    showNotification("Pagos reiniciados.", type = "message")
-  })
+      }
+  )
 }
 
-# 6. Correr ------
+# 5. Correr ------
 shinyApp(ui, server)

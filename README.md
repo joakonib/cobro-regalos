@@ -1,58 +1,45 @@
 # Cobro de regalos
 
-App Shiny para repartir regalos entre compañeros de trabajo y llevar el registro de quién pagó.
+App Shiny para repartir regalos entre compañeros de trabajo y exportar el Excel de cobro con la estructura de siempre:
 
-- **Pagos** (para todos): cuánto le toca a cada persona, datos para transferir y un botón "Ya pagué". Se actualiza sola para todos.
-- **Configurar** (organizador, con clave opcional): personas (escribir y Enter para agregar, ✕ para sacar), uno o más eventos con su monto, festejados (no pagan su regalo) y quienes no participan.
-- **Descargar Excel**: reparto con fórmulas, columna Transferido (si/no), resumen por evento y el estado completo. Ese mismo Excel se puede volver a cargar en la app.
+| Persona | Regalo X | Regalo Y | Total a transferir | Transferido |
+|---|---|---|---|---|
+| ... | cuota | cuota | suma | si / no |
+| **Total** | monto | monto | suma | |
 
-La cuota de cada evento es `monto / personas que pagan`, redondeada con `janitor::round_half_up` (la mitad sube: 2444,5 → 2445). `round()` de R no sirve para esto porque redondea al par (`round(2.5)` da 2).
+Al lado van el recuadro **"Faltan por transferir: …"**, que se actualiza solo al cambiar si/no, y el bloque **DATOS TRANSFERENCIA**.
+
+## Uso
+
+1. Personas: escribir un nombre y Enter para agregar; la ✕ para sacar.
+2. **Agregar regalo**: para quién (no paga), monto y, si corresponde, quién no participa. El nombre de la columna se sugiere solo.
+3. Marcar en **Ya transfirieron** a quienes pagaron (o hacerlo después en el Excel).
+4. **Descargar Excel**.
+
+Para seguir un cobro, se carga el Excel (el original o uno exportado) en "Seguir desde un Excel de cobro".
+
+Al agregar un regalo a un cobro que ya tiene transferencias, la app ofrece empezar un **cobro nuevo** (recomendado), que mantiene las personas y los datos de transferencia. Quien se suma a la lista cuando ya hay transferencias queda en "No participan" de los regalos existentes, para no cambiar las cuotas que otros ya pagaron.
+
+## Cálculo
+
+Cuota = monto / personas que pagan, redondeada con `janitor::round_half_up` (la mitad sube: 2444,5 → 2445). `round()` de R redondea al par (`round(2.5)` da 2), por eso no se usa. En el Excel la cuota es la fórmula `ROUND(Total/n, 0)`, que da lo mismo.
 
 ## Estructura
 
 ```
 app.R                 App Shiny
-R/reparto.R           Cálculo, validaciones y exportación a Excel (sin Shiny)
-R/almacen.R           Dónde se guarda el estado: Excel local o Google Sheets
-script_reparto.R      Mismo cálculo sin Shiny
-tests/testthat/       Tests de la lógica
-.Renviron.example     Variables de configuración (copiar como .Renviron)
+R/reparto.R           Cálculo, validaciones, exportar y leer el Excel (sin Shiny)
+script_reparto.R      Lo mismo sin Shiny
+tests/testthat/       Tests
+.Renviron.example     Carpeta de salida y datos de transferencia por defecto
 ```
 
-## Correr en tu computador
+## Correr
 
 ```r
-# 1. Copiar .Renviron.example como .Renviron y completar los datos
-# 2. Desde la carpeta del proyecto:
+# Copiar .Renviron.example como .Renviron y completarlo (opcional)
 shiny::runApp()
-
-# Tests
 testthat::test_dir("tests/testthat")
 ```
 
-Con `REPARTO_ALMACEN="local"` todo queda en `cobro_regalos/reparto_estado.xlsx` (carpeta ajustable con `REPARTO_CARPETA`).
-
-Para fijar versiones de paquetes (reproducibilidad), una vez:
-
-```r
-renv::init()      # crea renv.lock con las versiones que usas
-renv::snapshot()  # cada vez que agregues o actualices paquetes
-```
-
-## Publicar online (Posit Connect Cloud)
-
-Los servicios gratuitos borran los archivos que escribe la app al reiniciarse, así que online los datos van en un Google Sheet.
-
-1. **Google Sheet y cuenta de servicio**
-   - Crear un Google Sheet vacío y copiar su ID desde la URL.
-   - En Google Cloud Console: crear un proyecto, habilitar "Google Sheets API", crear una cuenta de servicio y descargar su clave `.json`.
-   - Compartir el Sheet con el correo de la cuenta de servicio (`...@...iam.gserviceaccount.com`) como **Editor**.
-2. **Probar local con Google Sheets**: en `.Renviron` poner `REPARTO_ALMACEN="googlesheets"`, `REPARTO_GSHEET_ID` y `REPARTO_GSHEET_CREDENCIAL` (ruta al `.json`). Correr la app, entrar a Configurar y presionar "Guardar y publicar".
-3. **Manifest**: en tu computador, desde la carpeta del proyecto:
-   ```r
-   rsconnect::writeManifest()
-   ```
-   y subir `manifest.json` al repo.
-4. **Publicar**: en connect.posit.cloud → Publish → Shiny → elegir el repo, rama y `app.R`. En *Advanced settings* agregar como variables (secrets) todo lo de `.Renviron`; en `REPARTO_GSHEET_CREDENCIAL` pegar el **contenido** del `.json`.
-
-Ojo: en el plan gratuito el repo debe ser público. Por eso nada sensible va en el código: datos bancarios, clave y credenciales viven solo en `.Renviron` / secrets, y personas y montos en el Sheet.
+Para fijar versiones de paquetes, una vez: `renv::init()`. Después, `renv::snapshot()` al agregar o actualizar paquetes.

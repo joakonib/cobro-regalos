@@ -20,23 +20,20 @@ separar_nombres <- function(x) {
 
 # c("Ana", "Bea") -> "Ana; Bea"
 unir_nombres <- function(x) {
+  x <- x[!is.na(x) & nzchar(x)]
   if (length(x) == 0) return("")
   paste(x, collapse = "; ")
 }
 
-# Texto libre (una persona por línea o separadas por coma) -> vector limpio
-limpiar_personas <- function(texto) {
-  if (is.null(texto)) return(character(0))
-  texto %>%
-    strsplit("\n|,") %>%
-    unlist() %>%
-    trimws() %>%
-    purrr::discard(~ .x == "")
-}
-
+# Redondeo escolar: la mitad sube. round() de R redondea al par (round(2.5) = 2).
 # digitos = 0 al peso, -1 a la decena, -2 a la centena, -3 al mil
 redondear_cuota <- function(x, digitos = 0) {
   janitor::round_half_up(x, digits = digitos)
+}
+
+formato_pesos <- function(x) {
+  signo <- ifelse(x < 0, "-$", "$")
+  paste0(signo, format(abs(round(x)), big.mark = ".", decimal.mark = ",", scientific = FALSE, trim = TRUE))
 }
 
 # Tabla larga -> ancha (variables sin comillas)
@@ -48,59 +45,62 @@ a_ancho <- function(df, columna, valor) {
     )
 }
 
-# Datos de transferencia desde .Renviron (variables TRANSF_*)
-# Devuelve un tibble campo/valor solo con los campos que tienen valor
-datos_transferencia <- function(archivo_renviron = ".Renviron") {
-  if (file.exists(archivo_renviron)) readRenviron(archivo_renviron)
+# 3. Datos de transferencia ------
+campos_transferencia <- c(
+  "nombre" = "TRANSF_NOMBRE"
+  , "rut" = "TRANSF_RUT"
+  , "banco" = "TRANSF_BANCO"
+  , "tipo_cuenta" = "TRANSF_TIPO_CUENTA"
+  , "numero_cuenta" = "TRANSF_NUMERO_CUENTA"
+  , "correo" = "TRANSF_CORREO"
+)
 
-  campos <- c(
-    "Nombre" = "TRANSF_NOMBRE"
-    , "RUT" = "TRANSF_RUT"
-    , "Banco" = "TRANSF_BANCO"
-    , "Tipo de cuenta" = "TRANSF_TIPO_CUENTA"
-    , "N° de cuenta" = "TRANSF_NUMERO_CUENTA"
-    , "Correo" = "TRANSF_CORREO"
-  )
-
-  tibble::tibble(
-    campo = names(campos)
-    , valor = unname(Sys.getenv(campos))
-  ) %>%
-    filter(nzchar(valor))
+# Valores por defecto desde .Renviron (variables TRANSF_*)
+transferencia_renviron <- function(archivo = ".Renviron") {
+  if (file.exists(archivo)) readRenviron(archivo)
+  as.list(Sys.getenv(campos_transferencia)) %>%
+    purrr::set_names(names(campos_transferencia))
 }
 
-# 3. Validación ------
+# Texto del recuadro, igual que en el Excel original
+texto_transferencia <- function(datos) {
+  lineas <- unlist(datos[names(campos_transferencia)])
+  lineas <- lineas[!is.na(lineas) & nzchar(trimws(lineas))]
+  paste(c("DATOS TRANSFERENCIA", lineas), collapse = "\n")
+}
+
+# 4. Validación ------
 validar_insumos <- function(personas, eventos) {
-  if (length(personas) == 0) stop("Agrega al menos una persona.")
+  if (length(personas) == 0) stop("Agrega al menos una persona.", call. = FALSE)
 
   duplicadas <- unique(personas[duplicated(personas)])
   if (length(duplicadas) > 0) {
-    stop("Personas repetidas: ", unir_nombres(duplicadas))
+    stop("Personas repetidas: ", unir_nombres(duplicadas), call. = FALSE)
   }
 
-  if (nrow(eventos) == 0) stop("Agrega al menos un evento.")
+  if (nrow(eventos) == 0) stop("Agrega al menos un regalo.", call. = FALSE)
 
   if (any(is.na(eventos$evento) | !nzchar(trimws(eventos$evento)))) {
-    stop("Todos los eventos necesitan un nombre.")
+    stop("Todos los regalos necesitan un nombre.", call. = FALSE)
   }
 
   ev_dup <- unique(eventos$evento[duplicated(eventos$evento)])
   if (length(ev_dup) > 0) {
-    stop("Eventos con el mismo nombre: ", unir_nombres(ev_dup))
+    stop("Regalos con el mismo nombre: ", unir_nombres(ev_dup), call. = FALSE)
   }
 
   if (any(is.na(eventos$monto) | eventos$monto <= 0)) {
-    stop("Todos los eventos necesitan un monto mayor a 0.")
+    stop("Todos los regalos necesitan un monto mayor a 0.", call. = FALSE)
   }
 
   for (i in seq_len(nrow(eventos))) {
     ev <- eventos$evento[i]
-    nombres <- c(separar_nombres(eventos$festejados[i]), separar_nombres(eventos$no_participan[i]))
-    fuera <- setdiff(nombres, personas)
+    no_pagan <- c(separar_nombres(eventos$festejados[i]), separar_nombres(eventos$no_participan[i]))
+    fuera <- setdiff(no_pagan, personas)
     if (length(fuera) > 0) {
       stop("En '", ev, "' hay nombres que no están en la lista de personas: ", unir_nombres(fuera), call. = FALSE)
     }
-    if (length(setdiff(personas, nombres)) == 0) {
+    if (length(setdiff(personas, no_pagan)) == 0) {
       stop("En '", ev, "' no queda nadie que pague.", call. = FALSE)
     }
   }
@@ -108,12 +108,12 @@ validar_insumos <- function(personas, eventos) {
   invisible(TRUE)
 }
 
-# 4. Cálculo ------
+# 5. Cálculo ------
 
 # personas: vector de nombres
 # eventos: tibble con evento, monto, festejados, no_participan
 #          (festejados y no_participan como texto separado por ";")
-# Devuelve una tabla larga: una fila por persona x evento
+# Devuelve una fila por persona x regalo
 calcular_reparto <- function(personas, eventos, digitos = 0) {
   eventos <- eventos %>%
     mutate(
@@ -126,14 +126,8 @@ calcular_reparto <- function(personas, eventos, digitos = 0) {
 
   cuotas <- eventos %>%
     mutate(
-      lista_festejados = purrr::map(festejados, separar_nombres)
-      , lista_no_participan = purrr::map(no_participan, separar_nombres)
-      , pagadores = purrr::map2(
-          lista_festejados
-          , lista_no_participan
-          , ~ setdiff(personas, c(.x, .y))
-        )
-      , n_pagadores = lengths(pagadores)
+      no_pagan = purrr::map2(festejados, no_participan, ~ c(separar_nombres(.x), separar_nombres(.y)))
+      , n_pagadores = purrr::map_int(no_pagan, ~ length(setdiff(personas, .x)))
       , cuota = redondear_cuota(monto / n_pagadores, digitos)
     )
 
@@ -143,29 +137,25 @@ calcular_reparto <- function(personas, eventos, digitos = 0) {
   ) %>%
     left_join(cuotas, by = "evento") %>%
     mutate(
-      rol = dplyr::case_when(
-        purrr::map2_lgl(persona, lista_festejados, `%in%`) ~ "festejado"
-        , purrr::map2_lgl(persona, lista_no_participan, `%in%`) ~ "no participa"
-        , TRUE ~ "paga"
-      )
-      , aporte = dplyr::if_else(rol == "paga", cuota, 0)
+      paga = !purrr::map2_lgl(persona, no_pagan, `%in%`)
+      , aporte = dplyr::if_else(paga, cuota, 0)
     ) %>%
-    select(persona, evento, rol, aporte, monto, n_pagadores, cuota)
+    select(persona, evento, paga, aporte, monto, n_pagadores, cuota)
 }
 
-# Persona x evento, con total por persona
+# Persona x regalo + Total a transferir (como la hoja original)
 tabla_reparto <- function(detalle) {
   orden_personas <- unique(detalle$persona)
 
   detalle %>%
     select(persona, evento, aporte) %>%
     a_ancho(evento, aporte) %>%
-    mutate(Total = rowSums(across(-persona))) %>%
+    mutate(`Total a transferir` = rowSums(across(-persona))) %>%
     arrange(match(persona, orden_personas)) %>%
     rename(Persona = persona)
 }
 
-# Una fila por evento: cuánto se junta y la diferencia por redondeo
+# Una fila por regalo: cuota, cuánto se junta y la diferencia por redondeo
 resumen_eventos <- function(detalle, eventos) {
   detalle %>%
     group_by(evento) %>%
@@ -177,272 +167,201 @@ resumen_eventos <- function(detalle, eventos) {
       , .groups = "drop"
     ) %>%
     mutate(diferencia = recaudado - monto) %>%
-    left_join(
-      eventos %>% select(evento, festejados, no_participan)
-      , by = "evento"
-    ) %>%
-    arrange(match(evento, eventos$evento)) %>%
-    select(evento, festejados, no_participan, monto, n_pagadores, cuota, recaudado, diferencia)
+    arrange(match(evento, eventos$evento))
 }
 
-# 5. Estado: personas, eventos, redondeo y pagos ------
-
-# estado = list(personas, eventos, digitos, pagos)
-# pagos: tibble persona, pagado (lgl), fecha (texto)
-
-# Deja una fila de pagos por persona actual (conserva lo ya marcado)
-normalizar_pagos <- function(pagos, personas) {
-  base <- tibble::tibble(persona = personas)
-  if (is.null(pagos) || nrow(pagos) == 0) {
-    return(base %>% mutate(pagado = FALSE, fecha = ""))
-  }
-  base %>%
-    left_join(
-      pagos %>%
-        mutate(
-          pagado = as.character(pagado) %in% c("TRUE", "si", "sí", "1")
-          , fecha = dplyr::coalesce(as.character(fecha), "")
-        ) %>%
-        distinct(persona, .keep_all = TRUE)
-      , by = "persona"
-    ) %>%
-    mutate(
-      pagado = dplyr::coalesce(pagado, FALSE)
-      , fecha = dplyr::if_else(pagado, dplyr::coalesce(fecha, ""), "")
-    )
+# El acusete: quiénes deben algo y no han marcado que transfirieron
+faltan_por_transferir <- function(detalle, transferidos) {
+  detalle %>%
+    group_by(persona) %>%
+    summarise(total = sum(aporte), .groups = "drop") %>%
+    filter(total > 0, !persona %in% transferidos) %>%
+    arrange(match(persona, unique(detalle$persona))) %>%
+    pull(persona)
 }
 
-nuevo_estado <- function(personas, eventos, digitos = 0, pagos = NULL) {
-  list(
-    personas = personas
-    , eventos = eventos %>%
-        mutate(
-          evento = as.character(evento)
-          , monto = as.numeric(monto)
-          , festejados = dplyr::coalesce(as.character(festejados), "")
-          , no_participan = dplyr::coalesce(as.character(no_participan), "")
-        ) %>%
-        select(evento, monto, festejados, no_participan)
-    , digitos = as.numeric(digitos)
-    , pagos = normalizar_pagos(pagos, personas)
-  )
+texto_faltan <- function(faltan) {
+  if (length(faltan) == 0) return("Todos transfirieron")
+  paste0("Faltan por transferir: ", paste(faltan, collapse = ", "))
 }
 
-# Estado -> tablas planas (mismas hojas en Excel y en Google Sheets)
-estado_a_tablas <- function(estado) {
-  list(
-    Personas = tibble::tibble(persona = estado$personas)
-    , Eventos = estado$eventos
-    , Parametros = tibble::tibble(
-        parametro = c("digitos_redondeo", "metodo_redondeo")
-        , valor = c(as.character(estado$digitos), "janitor::round_half_up")
-      )
-    , Pagos = estado$pagos %>%
-        mutate(pagado = dplyr::if_else(pagado, "si", "no"))
-  )
-}
-
-# Tablas planas (todo como texto) -> estado
-tablas_a_estado <- function(tablas) {
-  if (is.null(tablas$Personas) || is.null(tablas$Eventos)) {
-    stop("Faltan las hojas Personas y/o Eventos.", call. = FALSE)
-  }
-
-  personas <- as.character(tablas$Personas$persona) %>%
-    trimws() %>%
-    purrr::discard(~ is.na(.x) | .x == "")
-
-  digitos <- 0
-  if (!is.null(tablas$Parametros)) {
-    valor <- tablas$Parametros$valor[tablas$Parametros$parametro == "digitos_redondeo"]
-    if (length(valor) == 1 && !is.na(suppressWarnings(as.numeric(valor)))) {
-      digitos <- as.numeric(valor)
-    }
-  }
-
-  nuevo_estado(personas, tablas$Eventos, digitos, tablas$Pagos)
-}
-
-# Marca o desmarca el pago de una persona
-marcar_pago <- function(estado, persona, pagado = TRUE, fecha = format(Sys.time(), "%d-%m-%Y %H:%M")) {
-  if (!persona %in% estado$pagos$persona) {
-    stop("'", persona, "' no está en la lista de personas.", call. = FALSE)
-  }
-  fila <- estado$pagos$persona == persona
-  estado$pagos$pagado[fila] <- pagado
-  estado$pagos$fecha[fila] <- if (pagado) fecha else ""
-  estado
-}
-
-# 6. Exportar a Excel ------
-
-# Hojas:
-#  - Reparto: persona x evento, Total (fórmula) y Transferido (si/no según pagos)
-#  - Resumen: una fila por evento
-#  - Personas, Eventos, Parametros, Pagos: el estado, para volver a cargarlo
-exportar_excel <- function(estado, archivo, transferencia = datos_transferencia()) {
-  personas <- estado$personas
-  eventos <- estado$eventos
-  detalle <- calcular_reparto(personas, eventos, estado$digitos)
-  tabla <- tabla_reparto(detalle)
-  resumen <- resumen_eventos(detalle, eventos)
-  pagos <- normalizar_pagos(estado$pagos, personas)
-
-  wb <- openxlsx::createWorkbook()
-  fmt_pesos <- openxlsx::createStyle(numFmt = "\"$\"#,##0")
-  fmt_header <- openxlsx::createStyle(
-    textDecoration = "bold"
-    , fgFill = "#DDEBF7"
-    , border = "bottom"
-  )
-  fmt_total <- openxlsx::createStyle(textDecoration = "bold", border = "top")
-
-  # 6.1 Reparto ------
-  openxlsx::addWorksheet(wb, "Reparto")
-  n_ev <- nrow(eventos)
+# 6. Exportar Excel (estructura de la hoja original) ------
+#
+#   A: Persona | B..: un regalo por columna | Total a transferir | Transferido (si/no)
+#   Fila "Total": monto de cada regalo; las cuotas son fórmulas que lo dividen
+#   G4 (o la columna equivalente): "Faltan por transferir: ..." se actualiza solo
+#   Bajo eso: DATOS TRANSFERENCIA
+exportar_excel <- function(
+  personas
+  , eventos
+  , digitos
+  , archivo
+  , transferidos = character(0)
+  , transferencia = transferencia_renviron()
+  , hoja = "Hoja1"
+) {
+  detalle <- calcular_reparto(personas, eventos, digitos)
   n_per <- length(personas)
+  n_ev <- nrow(eventos)
+  letra <- function(i) openxlsx::int2col(i)
+
   fila_total <- n_per + 2
   col_total <- n_ev + 2
   col_transf <- n_ev + 3
-  letra <- function(i) openxlsx::int2col(i)
+  col_info <- col_transf + 2
+  filas_personas <- 2:(n_per + 1)
+  rango <- function(col) paste0(letra(col), "2:", letra(col), n_per + 1)
 
-  hoja <- tabla %>%
-    select(-Total) %>%
-    mutate(
-      Total = NA_real_
-      , Transferido = dplyr::if_else(pagos$pagado[match(Persona, pagos$persona)], "si", "no")
-    )
-  openxlsx::writeData(wb, "Reparto", hoja, headerStyle = fmt_header)
+  wb <- openxlsx::createWorkbook()
+  openxlsx::addWorksheet(wb, hoja)
 
-  # Total por persona como fórmula, para que se recalcule si editan una celda
-  formulas_fila <- paste0(
-    "SUM(", letra(2), 2:(n_per + 1), ":", letra(n_ev + 1), 2:(n_per + 1), ")"
-  )
-  openxlsx::writeFormula(wb, "Reparto", formulas_fila, startCol = col_total, startRow = 2)
+  fmt_header <- openxlsx::createStyle(textDecoration = "bold", fgFill = "#DDEBF7", border = "bottom")
+  fmt_total <- openxlsx::createStyle(textDecoration = "bold", border = "top")
+  fmt_pesos <- openxlsx::createStyle(numFmt = "\"$\"#,##0")
+  fmt_caja <- openxlsx::createStyle(wrapText = TRUE, valign = "top", border = "TopBottomLeftRight")
 
-  # Fila de totales
-  openxlsx::writeData(wb, "Reparto", "Total", startCol = 1, startRow = fila_total)
-  for (j in 2:col_total) {
+  # 6.1 Encabezados y nombres ------
+  encabezado <- c("Persona", eventos$evento, "Total a transferir", "Transferido")
+  openxlsx::writeData(wb, hoja, t(encabezado), colNames = FALSE)
+  openxlsx::addStyle(wb, hoja, fmt_header, rows = 1, cols = seq_along(encabezado))
+  openxlsx::writeData(wb, hoja, c(personas, "Total"), startCol = 1, startRow = 2)
+
+  # 6.2 Cuotas: fórmula si paga, 0 si no paga ------
+  for (j in seq_len(n_ev)) {
+    col <- j + 1
+    ev <- eventos$evento[j]
+    d <- detalle %>% filter(evento == ev)
+    formula <- paste0("ROUND(", letra(col), "$", fila_total, "/", d$n_pagadores[1], ",", digitos, ")")
+
+    for (i in seq_len(n_per)) {
+      if (d$paga[d$persona == personas[i]]) {
+        openxlsx::writeFormula(wb, hoja, formula, startCol = col, startRow = i + 1)
+      } else {
+        openxlsx::writeData(wb, hoja, 0, startCol = col, startRow = i + 1)
+      }
+    }
+    # Fila Total: el monto del regalo
+    openxlsx::writeData(wb, hoja, eventos$monto[j], startCol = col, startRow = fila_total)
+  }
+
+  # 6.3 Total a transferir ------
+  for (i in c(filas_personas, fila_total)) {
     openxlsx::writeFormula(
-      wb, "Reparto"
-      , paste0("SUM(", letra(j), "2:", letra(j), n_per + 1, ")")
-      , startCol = j
-      , startRow = fila_total
+      wb, hoja
+      , paste0("SUM(", letra(2), i, ":", letra(n_ev + 1), i, ")")
+      , startCol = col_total
+      , startRow = i
     )
   }
-  openxlsx::addStyle(wb, "Reparto", fmt_total, rows = fila_total, cols = 1:col_transf, gridExpand = TRUE)
-  openxlsx::addStyle(
-    wb, "Reparto", fmt_pesos
-    , rows = 2:fila_total
-    , cols = 2:col_total
-    , gridExpand = TRUE
-    , stack = TRUE
-  )
+  openxlsx::addStyle(wb, hoja, fmt_pesos, rows = 2:fila_total, cols = 2:col_total, gridExpand = TRUE)
+  openxlsx::addStyle(wb, hoja, fmt_total, rows = fila_total, cols = 1:col_transf, gridExpand = TRUE, stack = TRUE)
 
-  # Transferido: lista si/no con color
-  rango_transf <- paste0(letra(col_transf), "2:", letra(col_transf), n_per + 1)
+  # 6.4 Transferido: si/no con lista y colores ------
+  openxlsx::writeData(
+    wb, hoja
+    , dplyr::if_else(personas %in% transferidos, "si", "no")
+    , startCol = col_transf
+    , startRow = 2
+  )
   openxlsx::addWorksheet(wb, "Listas", visible = FALSE)
   openxlsx::writeData(wb, "Listas", c("si", "no"), colNames = FALSE)
   # suppressWarnings: openxlsx emite un aviso interno de sprintf, el archivo queda bien
   suppressWarnings(
     openxlsx::dataValidation(
-      wb, "Reparto"
+      wb, hoja
       , cols = col_transf
-      , rows = 2:(n_per + 1)
+      , rows = filas_personas
       , type = "list"
       , value = "'Listas'!$A$1:$A$2"
     )
   )
   openxlsx::conditionalFormatting(
-    wb, "Reparto"
-    , cols = col_transf
-    , rows = 2:(n_per + 1)
-    , type = "contains"
-    , rule = "si"
+    wb, hoja, cols = col_transf, rows = filas_personas, type = "contains", rule = "si"
     , style = openxlsx::createStyle(bgFill = "#C6EFCE", fontColour = "#006100")
   )
   openxlsx::conditionalFormatting(
-    wb, "Reparto"
-    , cols = col_transf
-    , rows = 2:(n_per + 1)
-    , type = "contains"
-    , rule = "no"
+    wb, hoja, cols = col_transf, rows = filas_personas, type = "contains", rule = "no"
     , style = openxlsx::createStyle(bgFill = "#FFC7CE", fontColour = "#9C0006")
   )
 
-  # Estado de las transferencias
-  col_estado <- col_transf + 2
-  openxlsx::writeData(wb, "Reparto", "Estado", startCol = col_estado, startRow = 1)
-  openxlsx::addStyle(wb, "Reparto", fmt_header, rows = 1, cols = col_estado)
+  # 6.5 Recuadro "Faltan por transferir" (se actualiza solo) ------
+  # Quien no paga nada (total 0) no aparece aunque diga "no"
+  r_nombres <- rango(1)
+  r_transf <- rango(col_transf)
+  r_total <- rango(col_total)
+  condicion <- paste0("(", r_transf, "=\"no\")*(", r_total, ">0)")
   openxlsx::writeFormula(
-    wb, "Reparto"
+    wb, hoja
     , paste0(
-        "IF(COUNTIF(", rango_transf, ",\"no\")=0,\"Todos transfirieron\",\"Faltan \"&COUNTIF("
-        , rango_transf, ",\"no\")&\" por transferir\")"
+        "IF(SUMPRODUCT(", condicion, ")=0,\"Todos transfirieron\","
+        , "\"Faltan por transferir: \"&_xlfn.TEXTJOIN(\", \",TRUE,IF(", condicion, "=1,", r_nombres, ",\"\")))"
       )
-    , startCol = col_estado
-    , startRow = 2
+    , startCol = col_info
+    , startRow = 4
+    , array = TRUE
+  )
+  openxlsx::addStyle(wb, hoja, fmt_caja, rows = 4, cols = col_info)
+  openxlsx::conditionalFormatting(
+    wb, hoja, cols = col_info, rows = 4, type = "contains", rule = "Faltan"
+    , style = openxlsx::createStyle(bgFill = "#FFC7CE", fontColour = "#9C0006")
+  )
+  openxlsx::conditionalFormatting(
+    wb, hoja, cols = col_info, rows = 4, type = "contains", rule = "Todos"
+    , style = openxlsx::createStyle(bgFill = "#C6EFCE", fontColour = "#006100")
   )
 
-  # Datos de transferencia (desde .Renviron), debajo del estado
-  if (nrow(transferencia) > 0) {
-    openxlsx::writeData(
-      wb, "Reparto"
-      , transferencia %>% rename(`Datos transferencia` = campo, ` ` = valor)
-      , startCol = col_estado
-      , startRow = 4
-      , headerStyle = fmt_header
-    )
-  }
+  # 6.6 Datos de transferencia ------
+  openxlsx::writeData(wb, hoja, "datos", startCol = col_info, startRow = 13)
+  openxlsx::writeData(wb, hoja, texto_transferencia(transferencia), startCol = col_info, startRow = 14)
+  openxlsx::addStyle(wb, hoja, fmt_caja, rows = 14, cols = col_info)
+  openxlsx::setRowHeights(wb, hoja, rows = 14, heights = 100)
 
-  openxlsx::setColWidths(wb, "Reparto", cols = 1:col_transf, widths = "auto")
-  openxlsx::setColWidths(wb, "Reparto", cols = col_estado, widths = 22)
-  openxlsx::setColWidths(wb, "Reparto", cols = col_estado + 1, widths = 34)
-  openxlsx::freezePane(wb, "Reparto", firstRow = TRUE, firstCol = TRUE)
-
-  # 6.2 Resumen ------
-  openxlsx::addWorksheet(wb, "Resumen")
-  resumen_xl <- resumen %>%
-    rename(
-      Evento = evento
-      , Festejados = festejados
-      , `No participan` = no_participan
-      , Monto = monto
-      , `N° que pagan` = n_pagadores
-      , Cuota = cuota
-      , Recaudado = recaudado
-      , Diferencia = diferencia
-    )
-  openxlsx::writeData(wb, "Resumen", resumen_xl, headerStyle = fmt_header)
-  openxlsx::addStyle(
-    wb, "Resumen", fmt_pesos
-    , rows = 2:(nrow(resumen) + 1)
-    , cols = c(4, 6, 7, 8)
-    , gridExpand = TRUE
-  )
-  openxlsx::setColWidths(wb, "Resumen", cols = 1:ncol(resumen_xl), widths = "auto")
-
-  # 6.3 Estado (para volver a cargarlo) ------
-  tablas <- estado_a_tablas(nuevo_estado(personas, eventos, estado$digitos, pagos))
-  for (nombre in names(tablas)) {
-    openxlsx::addWorksheet(wb, nombre)
-    openxlsx::writeData(wb, nombre, tablas[[nombre]], headerStyle = fmt_header)
-    openxlsx::setColWidths(wb, nombre, cols = 1:ncol(tablas[[nombre]]), widths = "auto")
-  }
+  openxlsx::setColWidths(wb, hoja, cols = 1:col_transf, widths = "auto")
+  openxlsx::setColWidths(wb, hoja, cols = col_info, widths = 45)
+  openxlsx::setRowHeights(wb, hoja, rows = 4, heights = 45)
 
   openxlsx::saveWorkbook(wb, archivo, overwrite = TRUE)
   invisible(archivo)
 }
 
-# 7. Leer estado desde un Excel (exportado o de guardado local) ------
-leer_tablas_excel <- function(archivo) {
-  hojas <- readxl::excel_sheets(archivo)
-  c("Personas", "Eventos", "Parametros", "Pagos") %>%
-    intersect(hojas) %>%
-    purrr::set_names() %>%
-    purrr::map(~ readxl::read_excel(archivo, sheet = .x, col_types = "text"))
-}
+# 7. Leer un Excel con esta estructura (el original o uno exportado) ------
+#
+# Personas: columna A hasta la fila "Total"
+# Regalos: columnas entre "Persona" y "Total a transferir"; monto en la fila Total
+# Quien tiene 0 en un regalo queda como "no paga" (festejado)
+leer_excel <- function(archivo, hoja = 1) {
+  datos <- readxl::read_excel(archivo, sheet = hoja, col_names = FALSE, col_types = "text", .name_repair = "minimal")
+  encabezado <- as.character(unlist(datos[1, ]))
+  col_total <- which(trimws(encabezado) == "Total a transferir")
+  col_transf <- which(trimws(encabezado) == "Transferido")
+  if (length(col_total) != 1 || col_total < 3) {
+    stop("No encontré la columna 'Total a transferir' en la primera fila.", call. = FALSE)
+  }
 
-leer_config <- function(archivo) {
-  tablas_a_estado(leer_tablas_excel(archivo))
+  nombres_col_a <- as.character(datos[[1]])
+  fila_total <- which(trimws(nombres_col_a) == "Total")[1]
+  if (is.na(fila_total)) stop("No encontré la fila 'Total' en la columna A.", call. = FALSE)
+
+  filas <- 2:(fila_total - 1)
+  personas <- trimws(nombres_col_a[filas])
+  cols_ev <- 2:(col_total - 1)
+
+  eventos <- purrr::map_dfr(cols_ev, function(col) {
+    valores <- suppressWarnings(as.numeric(datos[[col]][filas]))
+    no_pagan <- personas[!is.na(valores) & valores == 0]
+    tibble::tibble(
+      evento = encabezado[col]
+      , monto = suppressWarnings(as.numeric(datos[[col]][fila_total]))
+      , festejados = unir_nombres(no_pagan)
+      , no_participan = ""
+    )
+  })
+
+  transferidos <- character(0)
+  if (length(col_transf) == 1) {
+    estado <- tolower(trimws(as.character(datos[[col_transf]][filas])))
+    transferidos <- personas[estado %in% c("si", "sí")]
+  }
+
+  list(personas = personas, eventos = eventos, transferidos = transferidos)
 }

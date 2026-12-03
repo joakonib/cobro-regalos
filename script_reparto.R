@@ -1,20 +1,14 @@
-# Cobro de regalos sin Shiny
-# Útil para regenerar un reparto o exportarlo desde lo guardado por la app
+# Cobro de regalos sin Shiny: mismo cálculo y mismo Excel que la app
 
 # 1. Funciones ------
 source("R/reparto.R")
-source("R/almacen.R")
-cargar_renviron()
 
 # 2. Datos ------
-# Opción A: lo que guardó la app (local o Google Sheets, según .Renviron)
-# estado <- leer_estado()
+# Opción A: seguir desde un Excel de cobro (el original o uno exportado)
+# cfg <- leer_excel("cobro_regalos/cobro_regalos_2026-12-03.xlsx")
 
-# Opción B: un Excel exportado antes
-# estado <- leer_config("cobro_regalos/cobro_regalos_2026-12-03.xlsx")
-
-# Opción C: escribirlos acá
-estado <- nuevo_estado(
+# Opción B: escribirlos acá
+cfg <- list(
   personas = c("Ana", "Bea", "Caro", "Dani", "Ema", "Fede", "Gabi", "Hugo", "Iván", "Juli")
   , eventos = tibble::tibble(
       evento = c("Regalo Iván", "Regalo Gabi")
@@ -22,21 +16,26 @@ estado <- nuevo_estado(
       , festejados = c("Iván", "Gabi")
       , no_participan = c("", "")
     )
-  , digitos = 0
+  , transferidos = character(0)
 )
+digitos <- 0   # 0 al peso, -1 decena, -2 centena, -3 mil
 
 # 3. Cálculo ------
-detalle <- calcular_reparto(estado$personas, estado$eventos, estado$digitos)
+detalle <- calcular_reparto(cfg$personas, cfg$eventos, digitos)
 
 tabla_reparto(detalle)
-resumen_eventos(detalle, estado$eventos)
+resumen_eventos(detalle, cfg$eventos)
+texto_faltan(faltan_por_transferir(detalle, cfg$transferidos))
 
 # 4. Exportar ------
-dir.create(carpeta_salida(), showWarnings = FALSE, recursive = TRUE)
-exportar_excel(
-  estado
-  , file.path(carpeta_salida(), paste0("cobro_regalos_", Sys.Date(), ".xlsx"))
-)
+# Carpeta de salida (ajustable en .Renviron con REPARTO_CARPETA)
+carpeta <- Sys.getenv("REPARTO_CARPETA", "cobro_regalos")
+dir.create(carpeta, showWarnings = FALSE, recursive = TRUE)
 
-# Para dejarlo como reparto vigente de la app:
-# guardar_estado(estado)
+exportar_excel(
+  cfg$personas
+  , cfg$eventos
+  , digitos
+  , file.path(carpeta, paste0("cobro_regalos_", Sys.Date(), ".xlsx"))
+  , transferidos = cfg$transferidos
+)
