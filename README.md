@@ -1,19 +1,21 @@
 # Cobro de regalos
 
-App Shiny para que quien cobra arme los regalos de la oficina y genere el **Excel de gastos**:
+App Shiny para que quien cobra arme los regalos de la oficina y genere **un Excel por regalo**, con la estructura de siempre:
 
-- **Una pestaña por regalo**, con la estructura de siempre: Persona | Monto a transferir | Transferido (si/no) | fila Total. Al lado van el recuadro **"Faltan por transferir: …"**, que se actualiza solo al cambiar si/no, y los **DATOS TRANSFERENCIA** de ese regalo (la cuenta puede cambiar en cada uno).
-- **Resumen**: cuánto pone cada persona en total, cuánto le queda pendiente (lee las pestañas) y el estado de cada regalo.
+- Persona | Monto a transferir | Transferido (si/no) | fila Total con el monto.
+- **¿Pagado?** (si/no) y el acusete con fórmula: **"Faltan por transferir: …"**, "Todos transfirieron" o "Pagado: todo cancelado". Se actualiza solo al cambiar las celdas.
+- **DATOS TRANSFERENCIA** de ese regalo (la cuenta puede cambiar en cada uno).
+- Hojas ocultas: la lista si/no de la validación y los datos para volver a cargarlo en la app.
 
 ## Flujo
 
 1. **Quien cobra, en la app:**
    - Agrega a las personas (escribir y Enter; la ✕ para sacar).
    - Crea los regalos: para quién (no paga), monto, quién no participa y la cuenta.
-   - Marca los pagos en "Ya transfirieron", y "Cerrado (todo cancelado)" cuando el regalo está pagado.
-   - Descarga el Excel de gastos.
-2. **El Excel va a Teams.** Cada uno puede cambiar su "no" por "si" en la pestaña del regalo, y el acusete se actualiza solo.
-3. **Para seguir:** se carga ese Excel en la app (se conservan los "si"), se agregan regalos o pagos y se vuelve a descargar.
+   - Marca los pagos en "Ya transfirieron", y "Pagado (todo cancelado)" cuando el regalo está listo.
+   - Descarga el Excel de cada regalo, o todos juntos en un .zip.
+2. **Los Excel van a Teams.** Cada uno puede cambiar su "no" por "si", y el acusete se actualiza solo.
+3. **Para seguir:** se cargan esos Excel en la app (uno o varios; se conservan los "si"), se agregan regalos o pagos y se vuelven a descargar.
 
 Quien se suma a la lista cuando un regalo ya tiene transferencias queda en "No participan" de ese regalo, para no cambiar las cuotas ya pagadas.
 
@@ -47,6 +49,6 @@ tests/testthat/       Tests
 
 ## Estilo
 
-Paleta "gatito naranjo" definida en `paleta` (`R/reparto.R`); la usan la app y el Excel. Tipografía Archivo. La mascota es `www/mascota.webp`: para cambiarla, reemplaza ese archivo (también sirve `.png`, `.jpg`, `.svg` o `.gif`).
+Paleta "gatito naranjo" definida en `paleta` (`R/reparto.R`); la usan la app y los Excel. Tipografía Archivo. La mascota es `www/mascota.webp`: para cambiarla, reemplaza ese archivo (también sirve `.png`, `.jpg`, `.svg` o `.gif`).
 
 Para fijar versiones de paquetes, una vez: `renv::init()`. Después, `renv::snapshot()` al agregar o actualizar paquetes.

@@ -1,9 +1,9 @@
-# Cobro de regalos: quien cobra arma el cobro y genera el Excel de gastos
-# (una pestaña por regalo + Resumen). Los pagos se marcan en la app o en el Excel compartido en Teams.
+# Cobro de regalos: quien cobra arma los regalos y genera un Excel por regalo.
+# Los pagos se marcan en la app o en el Excel compartido en Teams.
 # Ejecutar desde la carpeta del proyecto: shiny::runApp()
 
 # 1. Paquetes y funciones ------
-pacman::p_load(shiny, bslib)
+pacman::p_load(shiny, bslib, zip)
 source("R/reparto.R")
 
 # 2. Configuración inicial ------
@@ -127,12 +127,13 @@ ui <- page_sidebar(
       width = 330
       , fileInput(
           "cargar"
-          , "Seguir desde el Excel de gastos (opcional)"
+          , "Seguir desde Excel de regalos (uno o varios)"
           , accept = ".xlsx"
+          , multiple = TRUE
           , buttonLabel = "Buscar..."
           , placeholder = "Ningún archivo"
         )
-      , p(class = "text-muted small mt-n2", "Carga el Excel de Teams: se conservan los \"si\" que ya marcaron.")
+      , p(class = "text-muted small mt-n2", "Carga los Excel de Teams: se conservan los \"si\" que ya marcaron.")
       , selectizeInput(
           "personas"
           , "Personas"
@@ -153,7 +154,8 @@ ui <- page_sidebar(
           , choices = opciones_redondeo
           , selected = ejemplo$digitos
         )
-      , downloadButton("descargar", "Descargar Excel de gastos", class = "btn-primary")
+      , downloadButton("descargar_todos", "Descargar todos (.zip)", class = "btn-primary")
+      , p(class = "text-muted small", "Cada regalo también tiene su botón para bajar solo ese Excel.")
     )
   , div(
       class = "portada"
@@ -171,7 +173,7 @@ ui <- page_sidebar(
     )
   , p(
       class = "text-muted small"
-      , "Cada regalo es una pestaña del Excel, con su propia cuenta. Los festejados y quienes no participan no pagan; "
+      , "Cada regalo es un Excel aparte, con su propia cuenta. Los festejados y quienes no participan no pagan; "
       , "el monto se divide entre el resto."
     )
   , div(id = "contenedor_regalos", class = "d-flex flex-wrap gap-3 mb-2")
@@ -221,7 +223,7 @@ server <- function(input, output, session) {
           )
           , uiOutput(id_ev("estado", k))
           , selectizeInput(id_ev("festejados", k), "¿Para quién?", choices = opciones, selected = festejados, multiple = TRUE)
-          , textInput(id_ev("nombre", k), "Nombre de la pestaña", value = ev$evento)
+          , textInput(id_ev("nombre", k), "Nombre del regalo", value = ev$evento)
           , numericInput(id_ev("monto", k), "Monto total ($)", value = ev$monto, min = 0, step = 1000)
           , selectizeInput(
               id_ev("no_participan", k)
@@ -246,7 +248,8 @@ server <- function(input, output, session) {
               , multiple = TRUE
               , options = list(plugins = list("remove_button"), placeholder = "Nadie todavía")
             )
-          , checkboxInput(id_ev("cerrado", k), "Cerrado (todo cancelado)", value = isTRUE(ev$cerrado))
+          , checkboxInput(id_ev("pagado", k), "Pagado (todo cancelado)", value = isTRUE(ev$pagado))
+          , downloadButton(id_ev("descargar", k), "Descargar Excel de este regalo", class = "btn-outline-primary btn-sm w-100")
         )
     )
   }
@@ -297,7 +300,7 @@ server <- function(input, output, session) {
       activos(setdiff(activos(), k))
     }, ignoreInit = TRUE, once = TRUE)
 
-    # Al cambiar el festejado, sugerir el nombre de la pestaña si no lo han personalizado
+    # Al cambiar el festejado, sugerir el nombre del regalo si no lo han personalizado
     # (no se dispara cuando la tarjeta solo informa el valor con que se creó)
     festejados_previos <- separar_nombres(ev$festejados)
     observeEvent(input[[id_ev("festejados", k)]], {
@@ -315,13 +318,26 @@ server <- function(input, output, session) {
       d <- detalle()
       nombre <- trimws(input[[id_ev("nombre", k)]] %||% "")
       req(!inherits(d, "error"), nombre %in% d$evento)
-      cerrado <- isTRUE(input[[id_ev("cerrado", k)]])
+      pagado <- isTRUE(input[[id_ev("pagado", k)]])
       faltan <- faltan_por_transferir(d, nombre)
       div(
-        class = paste("estado-regalo mb-2", if (cerrado || length(faltan) == 0) "listo" else "pendiente")
-        , texto_faltan(faltan, cerrado)
+        class = paste("estado-regalo mb-2", if (pagado || length(faltan) == 0) "listo" else "pendiente")
+        , texto_faltan(faltan, pagado)
       )
     })
+
+    # Excel de este regalo
+    output[[id_ev("descargar", k)]] <- downloadHandler(
+      filename = function() nombre_archivo(input[[id_ev("nombre", k)]] %||% "regalo")
+      , content = function(file) {
+          d <- detalle()
+          if (inherits(d, "error")) {
+            showNotification(conditionMessage(d), type = "error")
+            req(FALSE)
+          }
+          exportar_regalo(personas(), evento_tarjeta(k), as.numeric(input$digitos), file)
+        }
+    )
   }
 
   quitar_todas <- function() {
@@ -337,7 +353,7 @@ server <- function(input, output, session) {
   observeEvent(input$agregar, {
     agregar_tarjeta(list(
       evento = "Regalo", monto = NA_real_, festejados = "", no_participan = ""
-      , transferidos = "", datos_transferencia = transferencia_inicial, cerrado = FALSE
+      , transferidos = "", datos_transferencia = transferencia_inicial, pagado = FALSE
     ))
   })
 
@@ -353,7 +369,7 @@ server <- function(input, output, session) {
 
     for (k in isolate(activos())) isolate({
       con_transferencias <- length(isolate(transferidos[[as.character(k)]])) > 0 ||
-        isTRUE(input[[id_ev("cerrado", k)]])
+        isTRUE(input[[id_ev("pagado", k)]])
       for (campo in c("festejados", "no_participan")) {
         id <- id_ev(campo, k)
         elegidas <- intersect(seleccion[[id]], personas())
@@ -377,7 +393,7 @@ server <- function(input, output, session) {
     }
   }, ignoreInit = TRUE)
 
-  # 5.2 Cargar el Excel de gastos ------
+  # 5.2 Cargar Excel de regalos ------
   observeEvent(input$cargar, {
     cfg <- tryCatch(
       leer_excel(input$cargar$datapath)
@@ -393,25 +409,31 @@ server <- function(input, output, session) {
     updateSelectizeInput(session, "personas", choices = cfg$personas, selected = cfg$personas)
     updateSelectInput(session, "digitos", selected = cfg$digitos)
     for (i in seq_len(nrow(cfg$eventos))) agregar_tarjeta(as.list(cfg$eventos[i, ]))
-    showNotification("Excel cargado. Puedes agregar regalos nuevos y volver a descargarlo.", type = "message")
+    showNotification(
+      paste0(nrow(cfg$eventos), if (nrow(cfg$eventos) == 1) " regalo cargado." else " regalos cargados.")
+      , type = "message"
+    )
   })
 
   # 5.3 Cálculo ------
+  # Un regalo tal como está en su tarjeta
+  evento_tarjeta <- function(k) {
+    tibble::tibble(
+      evento = trimws(input[[id_ev("nombre", k)]] %||% "")
+      , monto = as.numeric(input[[id_ev("monto", k)]] %||% NA_real_)
+      , festejados = unir_nombres(input[[id_ev("festejados", k)]])
+      , no_participan = unir_nombres(input[[id_ev("no_participan", k)]])
+      , transferidos = unir_nombres(transferidos[[as.character(k)]])
+      , datos_transferencia = input[[id_ev("datos", k)]] %||% ""
+      , pagado = isTRUE(input[[id_ev("pagado", k)]])
+    ) %>%
+      normalizar_eventos()
+  }
+
   eventos <- reactive({
     req(length(activos()) > 0)
-    purrr::map(activos(), function(k) {
-      tibble::tibble(
-        evento = trimws(input[[id_ev("nombre", k)]] %||% "")
-        , monto = as.numeric(input[[id_ev("monto", k)]] %||% NA_real_)
-        , festejados = unir_nombres(input[[id_ev("festejados", k)]])
-        , no_participan = unir_nombres(input[[id_ev("no_participan", k)]])
-        , transferidos = unir_nombres(transferidos[[as.character(k)]])
-        , datos_transferencia = input[[id_ev("datos", k)]] %||% ""
-        , cerrado = isTRUE(input[[id_ev("cerrado", k)]])
-      )
-    }) %>%
-      dplyr::bind_rows() %>%
-      normalizar_eventos()
+    purrr::map(activos(), evento_tarjeta) %>%
+      dplyr::bind_rows()
   })
 
   detalle <- reactive({
@@ -434,7 +456,7 @@ server <- function(input, output, session) {
     d <- detalle()
     req(!inherits(d, "error"))
     pendientes <- resumen_eventos(d, eventos()) %>%
-      dplyr::filter(!cerrado, lengths(faltan) > 0)
+      dplyr::filter(!pagado, lengths(faltan) > 0)
 
     if (nrow(pendientes) == 0) {
       return(div(class = "acusete acusete-listo", icon("circle-check"), " Todos transfirieron"))
@@ -461,7 +483,7 @@ server <- function(input, output, session) {
     div(
       class = "tiles"
       , tile(formato_pesos(sum(ev$monto)), paste(nrow(ev), if (nrow(ev) == 1) "regalo" else "regalos"))
-      , tile(sum(ev$cerrado), if (sum(ev$cerrado) == 1) "cerrado" else "cerrados")
+      , tile(sum(ev$pagado), if (sum(ev$pagado) == 1) "pagado" else "pagados")
       , tile(paste(sum(pares$transfirio), "de", nrow(pares)), "transferencias")
       , tile(formato_pesos(sum(d$pendiente)), "por recaudar")
     )
@@ -487,20 +509,22 @@ server <- function(input, output, session) {
         , Cuota = cuota
         , Transfirieron = paste(n_transfirieron, "de", n_pagadores)
         , `Por recaudar` = por_recaudar
-        , Estado = dplyr::if_else(cerrado, "Cerrado", "Abierto")
+        , Estado = dplyr::if_else(pagado, "Pagado", "Pendiente")
       ) %>%
       tabla_html(columnas_pesos = c("Monto", "Cuota", "Por recaudar"))
   })
 
-  output$descargar <- downloadHandler(
-    filename = function() paste0("gastos_regalos_", Sys.Date(), ".xlsx")
+  output$descargar_todos <- downloadHandler(
+    filename = function() paste0("regalos_", Sys.Date(), ".zip")
     , content = function(file) {
         d <- detalle()
         if (inherits(d, "error")) {
           showNotification(conditionMessage(d), type = "error")
           req(FALSE)
         }
-        exportar_excel(personas(), eventos(), as.numeric(input$digitos), file)
+        carpeta <- file.path(tempdir(), paste0("regalos_", as.integer(Sys.time())))
+        archivos <- exportar_regalos(personas(), eventos(), as.numeric(input$digitos), carpeta)
+        zip::zipr(file, archivos)
       }
   )
 }
