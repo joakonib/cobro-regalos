@@ -93,7 +93,7 @@ test_that("un archivo por regalo, una hoja visible, y se vuelven a leer igual", 
 test_that("nombres de hoja y de archivo válidos", {
   expect_equal(nombre_hoja("Regalo: [Ana]"), "Regalo Ana")
   expect_lte(nchar(nombre_hoja(strrep("x", 50))), 31)
-  expect_equal(nombre_archivo("Regalo Martín y Ñuñoa!", as.Date("2026-12-03")), "regalo_martin_y_nunoa_2026-12-03.xlsx")
+  expect_equal(nombre_archivo("Regalo José y Ñuñoa!", as.Date("2026-12-03")), "regalo_jose_y_nunoa_2026-12-03.xlsx")
 
   carpeta <- tempfile("regalos_")
   dos <- normalizar_eventos(tibble::tibble(evento = c("Regalo Ana", "Regalo Ana!"), monto = 1000, festejados = "Ana"))
