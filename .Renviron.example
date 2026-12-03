@@ -11,3 +11,7 @@ TRANSF_BANCO=""
 TRANSF_TIPO_CUENTA=""
 TRANSF_NUMERO_CUENTA=""
 TRANSF_CORREO=""
+
+# Personas que la app carga al abrir en tu computador (separadas por ;)
+# Online (pages.dev) la app parte vacía.
+REPARTO_PERSONAS=""

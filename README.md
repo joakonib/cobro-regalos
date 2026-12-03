@@ -17,6 +17,8 @@ App Shiny para que quien cobra arme los regalos de la oficina y genere **un Exce
 2. **Los Excel van a Teams.** Cada uno puede cambiar su "no" por "si", y el acusete se actualiza solo.
 3. **Para seguir:** se cargan esos Excel en la app (uno o varios; se conservan los "si"), se agregan regalos o pagos y se vuelven a descargar.
 
+La app parte vacía. En tu computador puedes precargar tu equipo con `REPARTO_PERSONAS="Nombre1; Nombre2"` en `.Renviron` (no se sube al repo ni al sitio).
+
 Quien se suma a la lista cuando un regalo ya tiene transferencias queda en "No participan" de ese regalo, para no cambiar las cuotas ya pagadas.
 
 También lee la hoja única original (Persona | regalos | Total a transferir | Transferido).
@@ -30,7 +32,7 @@ Cuota = monto / personas que pagan, redondeada con `janitor::round_half_up` (la 
 ```
 app.R                 App Shiny
 R/reparto.R           Cálculo, validaciones, exportar y leer el Excel (sin Shiny)
-script_reparto.R      Lo mismo sin Shiny
+script_reparto.R      Opcional: relee y regenera los Excel de la app (sin Shiny)
 publicar_sitio.R      Exporta el sitio estático (Shinylive) para pages.dev / GitHub Pages
 abrir_app.bat         Abre la app con doble clic (Windows)
 www/mascota.webp      Mascota de cobros (reemplazable)

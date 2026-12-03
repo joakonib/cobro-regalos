@@ -7,15 +7,21 @@ pacman::p_load(shiny, bslib, zip)
 source("R/reparto.R")
 
 # 2. Configuración inicial ------
-ejemplo <- list(
-  personas = c("Ana", "Bea", "Caro", "Dani", "Ema", "Fede", "Gabi", "Hugo", "Iván", "Juli")
-  , eventos = normalizar_eventos(tibble::tibble(
-      evento = c("Regalo Iván", "Regalo Gabi")
-      , monto = c(22000, 24000)
-      , festejados = c("Iván", "Gabi")
-    ))
+# La app parte vacía. En tu computador puedes precargar tu equipo con
+# REPARTO_PERSONAS="Nombre1; Nombre2; ..." en .Renviron (no se sube al repo ni al sitio).
+if (file.exists(".Renviron")) readRenviron(".Renviron")
+
+inicial <- list(
+  personas = separar_nombres(Sys.getenv("REPARTO_PERSONAS"))
   , digitos = 0
 )
+
+regalo_vacio <- function() {
+  list(
+    evento = "Regalo", monto = NA_real_, festejados = "", no_participan = ""
+    , transferidos = "", datos_transferencia = transferencia_por_defecto(), pagado = FALSE
+  )
+}
 
 opciones_redondeo <- c(
   "Al peso" = 0
@@ -23,8 +29,6 @@ opciones_redondeo <- c(
   , "A la centena ($100)" = -2
   , "Al mil ($1.000)" = -3
 )
-
-transferencia_inicial <- transferencia_por_defecto()
 
 # Tabla HTML simple; columnas_pesos se muestran como $
 tabla_html <- function(df, columnas_pesos = character(0), fila_total = FALSE) {
@@ -94,6 +98,7 @@ estilos <- tags$style(HTML(sprintf("
   .acusete { border-left: 6px solid; border-radius: 8px; padding: 12px 16px; font-weight: 700; }
   .acusete-pendiente { background: %s; color: %s; border-color: #C2410C; }
   .acusete-listo { background: %s; color: %s; border-color: #2F7D4A; }
+  .acusete-guia { background: #fff; color: inherit; border-color: var(--naranja); font-weight: 600; }
 
   img.mascota { width: 96px; height: auto; flex: none; }
   .estado-regalo { border-left: 4px solid; border-radius: 6px; padding: 6px 10px; font-size: 0.85rem; font-weight: 600; }
@@ -137,8 +142,8 @@ ui <- page_sidebar(
       , selectizeInput(
           "personas"
           , "Personas"
-          , choices = ejemplo$personas
-          , selected = ejemplo$personas
+          , choices = inicial$personas
+          , selected = inicial$personas
           , multiple = TRUE
           , options = list(
               create = TRUE
@@ -152,7 +157,7 @@ ui <- page_sidebar(
           "digitos"
           , "Redondear la cuota (mitad hacia arriba)"
           , choices = opciones_redondeo
-          , selected = ejemplo$digitos
+          , selected = inicial$digitos
         )
       , downloadButton("descargar_todos", "Descargar todos (.zip)", class = "btn-primary")
       , p(class = "text-muted small", "Cada regalo también tiene su botón para bajar solo ese Excel.")
@@ -345,22 +350,15 @@ server <- function(input, output, session) {
     activos(integer(0))
   }
 
-  # Tarjetas iniciales
-  observeEvent(TRUE, {
-    for (i in seq_len(nrow(ejemplo$eventos))) agregar_tarjeta(as.list(ejemplo$eventos[i, ]))
-  }, once = TRUE)
+  # Parte con un regalo en blanco
+  observeEvent(TRUE, agregar_tarjeta(regalo_vacio()), once = TRUE)
 
-  observeEvent(input$agregar, {
-    agregar_tarjeta(list(
-      evento = "Regalo", monto = NA_real_, festejados = "", no_participan = ""
-      , transferidos = "", datos_transferencia = transferencia_inicial, pagado = FALSE
-    ))
-  })
+  observeEvent(input$agregar, agregar_tarjeta(regalo_vacio()))
 
   # Si cambia la lista de personas: actualizar opciones sin perder lo elegido.
   # Quien entra a un regalo en el que ya hay transferencias queda en "No participan"
   # (así no cambian las cuotas que otros ya pagaron).
-  personas_previas <- reactiveVal(ejemplo$personas)
+  personas_previas <- reactiveVal(inicial$personas)
 
   observeEvent(personas(), {
     nuevas <- setdiff(personas(), personas_previas())
@@ -454,7 +452,13 @@ server <- function(input, output, session) {
   # Acusete general: los regalos abiertos con gente pendiente
   output$acusete <- renderUI({
     d <- detalle()
-    req(!inherits(d, "error"))
+    if (inherits(d, "error")) {
+      return(div(
+        class = "acusete acusete-guia"
+        , icon("circle-info"), " Para empezar: agrega a las personas en la barra lateral y completa el regalo. "
+        , span(class = "fw-normal", paste0("(", conditionMessage(d), ")"))
+      ))
+    }
     pendientes <- resumen_eventos(d, eventos()) %>%
       dplyr::filter(!pagado, lengths(faltan) > 0)
 
