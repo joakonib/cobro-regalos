@@ -28,6 +28,8 @@ Cuota = monto / personas que pagan, redondeada con `janitor::round_half_up` (la 
 
 ```
 app.R                 App Shiny
+abrir_app.bat         Abre la app con doble clic (Windows)
+www/mascota.webp      Mascota de cobros (reemplazable)
 R/reparto.R           Cálculo, validaciones, exportar y leer el Excel (sin Shiny)
 script_reparto.R      Lo mismo sin Shiny
 tests/testthat/       Tests
@@ -36,10 +38,17 @@ tests/testthat/       Tests
 
 ## Correr
 
+- **Windows:** doble clic en `abrir_app.bat` (usa `C:\Program Files\R\R-4.6.1`; si no está, el `Rscript` del PATH).
+- **Desde R**, en la carpeta del proyecto:
+
 ```r
 # Copiar .Renviron.example como .Renviron y completarlo (opcional)
 shiny::runApp()
 testthat::test_dir("tests/testthat")
 ```
+
+## Estilo
+
+Paleta "gatito naranjo" definida en `paleta` (`R/reparto.R`); la usan la app y el Excel. Tipografía Archivo. La mascota es `www/mascota.webp`: para cambiarla, reemplaza ese archivo (también sirve `.png`, `.jpg`, `.svg` o `.gif`). Si no hay imagen, no se muestra nada.
 
 Para fijar versiones de paquetes, una vez: `renv::init()`. Después, `renv::snapshot()` al agregar o actualizar paquetes.

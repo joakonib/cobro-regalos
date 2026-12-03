@@ -63,10 +63,69 @@ tabla_html <- function(df, columnas_pesos = character(0), fila_total = FALSE) {
   )
 }
 
-# 3. UI ------
+# 3. Estilo: paleta gatito naranjo y mascota ------
+tema <- bs_theme(
+  version = 5
+  , bg = paleta$crema
+  , fg = paleta$tinta
+  , primary = paleta$naranja
+  , secondary = paleta$naranja_oscuro
+  , success = "#2F7D4A"
+  , danger = "#C2410C"
+  , base_font = font_collection(font_google("Archivo", local = FALSE), "Arial Narrow", "Arial", "sans-serif")
+  , heading_font = font_collection(font_google("Archivo", local = FALSE), "Arial Narrow", "Arial", "sans-serif")
+  , "border-color" = paleta$linea
+)
+
+estilos <- tags$style(HTML(sprintf("
+  :root { --naranja: %s; --naranja-osc: %s; --durazno: %s; --linea: %s; }
+  .bslib-page-title, .navbar { background: var(--naranja) !important; color: #fff !important; }
+  .bslib-page-title { font-weight: 800; font-stretch: 80%%; letter-spacing: -0.01em; }
+  h5, .card-header, .tile-valor { font-stretch: 80%%; font-weight: 800; }
+  .card { border-color: var(--linea); }
+  .card-header { background: var(--durazno); border-bottom-color: var(--linea); }
+  .table thead th { border-bottom: 2px solid var(--naranja); }
+  .btn-primary { color: #fff; }
+  .btn-primary:hover { background: var(--naranja-osc); border-color: var(--naranja-osc); }
+  .accordion-button:not(.collapsed) { background: var(--durazno); color: inherit; }
+
+  /* Ficha técnica (como en escuchas_last): cifras en franja, separadas por líneas finas */
+  .portada { display: flex; gap: 20px; align-items: center; margin-bottom: 1rem; }
+  .portada-texto { flex: 1; min-width: 0; }
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 20px;
+           border-bottom: 1px solid var(--linea); margin-top: 12px; }
+  .tile { padding: 8px 12px 8px 0; border-top: 1px solid var(--linea); }
+  .tile-valor { font-size: 1.7rem; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  .tile-etiqueta { font-size: 0.8rem; opacity: 0.75; margin-top: 2px; }
+
+  /* Acusete */
+  .acusete { border-left: 6px solid; border-radius: 8px; padding: 12px 16px; font-weight: 700; }
+  .acusete-pendiente { background: %s; color: %s; border-color: #C2410C; }
+  .acusete-listo { background: %s; color: %s; border-color: #2F7D4A; }
+
+  img.mascota { width: 96px; height: auto; flex: none; }
+  @media (max-width: 700px) {
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    img.mascota { width: 64px; }
+  }
+"
+  , paleta$naranja, paleta$naranja_oscuro, paleta$durazno, paleta$linea
+  , paleta$pendiente_fondo, paleta$pendiente_texto, paleta$listo_fondo, paleta$listo_texto
+)))
+
+# Mascota de cobros: cualquier imagen llamada www/mascota.(webp|png|jpg|svg|gif).
+# Para cambiarla, reemplaza el archivo. Si no hay ninguna, no se muestra nada.
+mascota <- function() {
+  archivo <- list.files("www", pattern = "^mascota\\.(webp|png|jpe?g|svg|gif)$", ignore.case = TRUE)
+  if (length(archivo) == 0) return(NULL)
+  tags$img(src = archivo[1], class = "mascota", alt = "Mascota de cobros")
+}
+
+# 4. UI ------
 ui <- page_sidebar(
   title = "Cobro de regalos"
-  , theme = bs_theme(version = 5, bootswatch = "flatly")
+  , theme = tema
+  , tags$head(estilos)
   , sidebar = sidebar(
       width = 340
       , fileInput(
@@ -115,9 +174,17 @@ ui <- page_sidebar(
                 )
             )
         )
-      , downloadButton("descargar", "Descargar Excel", class = "btn-success")
+      , downloadButton("descargar", "Descargar Excel", class = "btn-primary")
     )
-  , uiOutput("acusete")
+  , div(
+      class = "portada"
+      , mascota()
+      , div(
+          class = "portada-texto"
+          , uiOutput("acusete")
+          , uiOutput("ficha")
+        )
+    )
   , div(
       class = "d-flex align-items-center justify-content-between"
       , h5(class = "mb-0", "Regalos")
@@ -139,10 +206,10 @@ ui <- page_sidebar(
     )
 )
 
-# 4. Server ------
+# 5. Server ------
 server <- function(input, output, session) {
 
-  # 4.1 Regalos dinámicos ------
+  # 5.1 Regalos dinámicos ------
   # Cada tarjeta tiene un número k; "activos" guarda las que están en pantalla
   activos <- reactiveVal(integer(0))
   contador <- reactiveVal(0)
@@ -333,7 +400,7 @@ server <- function(input, output, session) {
     )
   }, ignoreInit = TRUE)
 
-  # 4.2 Cargar un Excel de cobro ------
+  # 5.2 Cargar un Excel de cobro ------
   observeEvent(input$cargar, {
     cfg <- tryCatch(
       leer_excel(input$cargar$datapath)
@@ -352,7 +419,7 @@ server <- function(input, output, session) {
     showNotification("Excel cargado. Revisa los regalos y agrega los nuevos.", type = "message")
   })
 
-  # 4.3 Cálculo ------
+  # 5.3 Cálculo ------
   eventos <- reactive({
     req(length(activos()) > 0)
     purrr::map(activos(), function(k) {
@@ -385,15 +452,36 @@ server <- function(input, output, session) {
       purrr::map(~ input[[paste0("tr_", .x)]] %||% "")
   })
 
-  # 4.4 Salidas ------
+  # 5.4 Salidas ------
   output$acusete <- renderUI({
     d <- detalle()
     req(!inherits(d, "error"))
     faltan <- faltan_por_transferir(d, input$transferidos)
     div(
-      class = paste("alert mb-3", if (length(faltan) > 0) "alert-danger" else "alert-success")
+      class = paste("acusete", if (length(faltan) > 0) "acusete-pendiente" else "acusete-listo")
       , icon(if (length(faltan) > 0) "triangle-exclamation" else "circle-check")
-      , " ", strong(texto_faltan(faltan))
+      , " ", texto_faltan(faltan)
+    )
+  })
+
+  output$ficha <- renderUI({
+    d <- detalle()
+    req(!inherits(d, "error"))
+    totales <- d %>%
+      dplyr::group_by(persona) %>%
+      dplyr::summarise(total = sum(aporte), .groups = "drop")
+    deben <- totales %>% dplyr::filter(total > 0)
+    pendientes <- deben %>% dplyr::filter(!persona %in% input$transferidos)
+
+    tile <- function(valor, etiqueta) {
+      div(class = "tile", div(class = "tile-valor", valor), div(class = "tile-etiqueta", etiqueta))
+    }
+    div(
+      class = "tiles"
+      , tile(formato_pesos(sum(eventos()$monto)), paste(nrow(eventos()), if (nrow(eventos()) == 1) "regalo" else "regalos"))
+      , tile(length(personas()), "personas")
+      , tile(paste(nrow(deben) - nrow(pendientes), "de", nrow(deben)), "ya transfirieron")
+      , tile(formato_pesos(sum(pendientes$total)), "por recaudar")
     )
   })
 
@@ -447,5 +535,5 @@ server <- function(input, output, session) {
   )
 }
 
-# 5. Correr ------
+# 6. Correr ------
 shinyApp(ui, server)

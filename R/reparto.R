@@ -4,6 +4,20 @@
 # 1. Paquetes ------
 pacman::p_load(dplyr, tidyr, purrr, tibble, janitor, openxlsx, readxl)
 
+# Paleta "gatito naranjo" (la usan la app y el Excel)
+paleta <- list(
+  naranja = "#E8832A"
+  , naranja_oscuro = "#B85C14"
+  , durazno = "#FBE3CB"
+  , crema = "#FFF8F1"
+  , tinta = "#3B2A1E"
+  , linea = "#F0DCC6"
+  , pendiente_fondo = "#FDE2D3"
+  , pendiente_texto = "#9A3412"
+  , listo_fondo = "#E3F1E7"
+  , listo_texto = "#1E5B34"
+)
+
 # 2. Utilidades ------
 
 # "Ana; Bea" -> c("Ana", "Bea")
@@ -215,10 +229,22 @@ exportar_excel <- function(
   wb <- openxlsx::createWorkbook()
   openxlsx::addWorksheet(wb, hoja)
 
-  fmt_header <- openxlsx::createStyle(textDecoration = "bold", fgFill = "#DDEBF7", border = "bottom")
-  fmt_total <- openxlsx::createStyle(textDecoration = "bold", border = "top")
+  fmt_header <- openxlsx::createStyle(
+    textDecoration = "bold"
+    , fgFill = paleta$durazno
+    , fontColour = paleta$tinta
+    , border = "bottom"
+    , borderColour = paleta$naranja
+    , borderStyle = "medium"
+  )
+  fmt_total <- openxlsx::createStyle(textDecoration = "bold", border = "top", borderColour = paleta$naranja)
   fmt_pesos <- openxlsx::createStyle(numFmt = "\"$\"#,##0")
-  fmt_caja <- openxlsx::createStyle(wrapText = TRUE, valign = "top", border = "TopBottomLeftRight")
+  fmt_caja <- openxlsx::createStyle(
+    wrapText = TRUE
+    , valign = "top"
+    , border = "TopBottomLeftRight"
+    , borderColour = paleta$naranja
+  )
 
   # 6.1 Encabezados y nombres ------
   encabezado <- c("Persona", eventos$evento, "Total a transferir", "Transferido")
@@ -277,11 +303,11 @@ exportar_excel <- function(
   )
   openxlsx::conditionalFormatting(
     wb, hoja, cols = col_transf, rows = filas_personas, type = "contains", rule = "si"
-    , style = openxlsx::createStyle(bgFill = "#C6EFCE", fontColour = "#006100")
+    , style = openxlsx::createStyle(bgFill = paleta$listo_fondo, fontColour = paleta$listo_texto)
   )
   openxlsx::conditionalFormatting(
     wb, hoja, cols = col_transf, rows = filas_personas, type = "contains", rule = "no"
-    , style = openxlsx::createStyle(bgFill = "#FFC7CE", fontColour = "#9C0006")
+    , style = openxlsx::createStyle(bgFill = paleta$pendiente_fondo, fontColour = paleta$pendiente_texto)
   )
 
   # 6.5 Recuadro "Faltan por transferir" (se actualiza solo) ------
@@ -303,11 +329,11 @@ exportar_excel <- function(
   openxlsx::addStyle(wb, hoja, fmt_caja, rows = 4, cols = col_info)
   openxlsx::conditionalFormatting(
     wb, hoja, cols = col_info, rows = 4, type = "contains", rule = "Faltan"
-    , style = openxlsx::createStyle(bgFill = "#FFC7CE", fontColour = "#9C0006")
+    , style = openxlsx::createStyle(bgFill = paleta$pendiente_fondo, fontColour = paleta$pendiente_texto)
   )
   openxlsx::conditionalFormatting(
     wb, hoja, cols = col_info, rows = 4, type = "contains", rule = "Todos"
-    , style = openxlsx::createStyle(bgFill = "#C6EFCE", fontColour = "#006100")
+    , style = openxlsx::createStyle(bgFill = paleta$listo_fondo, fontColour = paleta$listo_texto)
   )
 
   # 6.6 Datos de transferencia ------
