@@ -1,0 +1,226 @@
+From 5ba685a424b5c08d8d6f9735abd964c1aed2f407 Mon Sep 17 00:00:00 2001
+From: joakonib <joakonib@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 16:55:40 -0300
+Subject: [PATCH] =?UTF-8?q?La=20app=20parte=20vac=C3=ADa;=20equipo=20opcio?=
+ =?UTF-8?q?nal=20desde=20.Renviron?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Sin nombres de ejemplo: parte sin personas y con un regalo en blanco
+- REPARTO_PERSONAS en .Renviron precarga el equipo (solo en tu computador)
+- Aviso de cómo empezar mientras falta información
+- script_reparto.R sin datos escritos: solo relee y regenera los Excel de la app
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_016iqsZC1DcUuM9X1dzVskFQ
+---
+ .Renviron.example |  4 ++++
+ README.md         |  4 +++-
+ app.R             | 52 +++++++++++++++++++++++++----------------------
+ script_reparto.R  | 37 ++++++++++++---------------------
+ 4 files changed, 48 insertions(+), 49 deletions(-)
+
+diff --git a/.Renviron.example b/.Renviron.example
+index 5ef2b10..1ff8f78 100644
+--- a/.Renviron.example
++++ b/.Renviron.example
+@@ -11,3 +11,7 @@ TRANSF_BANCO=""
+ TRANSF_TIPO_CUENTA=""
+ TRANSF_NUMERO_CUENTA=""
+ TRANSF_CORREO=""
++
++# Personas que la app carga al abrir en tu computador (separadas por ;)
++# Online (pages.dev) la app parte vacía.
++REPARTO_PERSONAS=""
+diff --git a/README.md b/README.md
+index 10f7014..9fdc2bb 100644
+--- a/README.md
++++ b/README.md
+@@ -17,6 +17,8 @@ App Shiny para que quien cobra arme los regalos de la oficina y genere **un Exce
+ 2. **Los Excel van a Teams.** Cada uno puede cambiar su "no" por "si", y el acusete se actualiza solo.
+ 3. **Para seguir:** se cargan esos Excel en la app (uno o varios; se conservan los "si"), se agregan regalos o pagos y se vuelven a descargar.
+ 
++La app parte vacía. En tu computador puedes precargar tu equipo con `REPARTO_PERSONAS="Nombre1; Nombre2"` en `.Renviron` (no se sube al repo ni al sitio).
++
+ Quien se suma a la lista cuando un regalo ya tiene transferencias queda en "No participan" de ese regalo, para no cambiar las cuotas ya pagadas.
+ 
+ También lee la hoja única original (Persona | regalos | Total a transferir | Transferido).
+@@ -30,7 +32,7 @@ Cuota = monto / personas que pagan, redondeada con `janitor::round_half_up` (la
+ ```
+ app.R                 App Shiny
+ R/reparto.R           Cálculo, validaciones, exportar y leer el Excel (sin Shiny)
+-script_reparto.R      Lo mismo sin Shiny
++script_reparto.R      Opcional: relee y regenera los Excel de la app (sin Shiny)
+ publicar_sitio.R      Exporta el sitio estático (Shinylive) para pages.dev / GitHub Pages
+ abrir_app.bat         Abre la app con doble clic (Windows)
+ www/mascota.webp      Mascota de cobros (reemplazable)
+diff --git a/app.R b/app.R
+index 7f5cd29..f73943b 100644
+--- a/app.R
++++ b/app.R
+@@ -7,16 +7,22 @@ pacman::p_load(shiny, bslib, zip)
+ source("R/reparto.R")
+ 
+ # 2. Configuración inicial ------
+-ejemplo <- list(
+-  personas = c("Ana", "Bea", "Caro", "Dani", "Ema", "Fede", "Gabi", "Hugo", "Iván", "Juli")
+-  , eventos = normalizar_eventos(tibble::tibble(
+-      evento = c("Regalo Iván", "Regalo Gabi")
+-      , monto = c(22000, 24000)
+-      , festejados = c("Iván", "Gabi")
+-    ))
++# La app parte vacía. En tu computador puedes precargar tu equipo con
++# REPARTO_PERSONAS="Nombre1; Nombre2; ..." en .Renviron (no se sube al repo ni al sitio).
++if (file.exists(".Renviron")) readRenviron(".Renviron")
++
++inicial <- list(
++  personas = separar_nombres(Sys.getenv("REPARTO_PERSONAS"))
+   , digitos = 0
+ )
+ 
++regalo_vacio <- function() {
++  list(
++    evento = "Regalo", monto = NA_real_, festejados = "", no_participan = ""
++    , transferidos = "", datos_transferencia = transferencia_por_defecto(), pagado = FALSE
++  )
++}
++
+ opciones_redondeo <- c(
+   "Al peso" = 0
+   , "A la decena ($10)" = -1
+@@ -24,8 +30,6 @@ opciones_redondeo <- c(
+   , "Al mil ($1.000)" = -3
+ )
+ 
+-transferencia_inicial <- transferencia_por_defecto()
+-
+ # Tabla HTML simple; columnas_pesos se muestran como $
+ tabla_html <- function(df, columnas_pesos = character(0), fila_total = FALSE) {
+   encabezado <- tags$tr(purrr::map(
+@@ -94,6 +98,7 @@ estilos <- tags$style(HTML(sprintf("
+   .acusete { border-left: 6px solid; border-radius: 8px; padding: 12px 16px; font-weight: 700; }
+   .acusete-pendiente { background: %s; color: %s; border-color: #C2410C; }
+   .acusete-listo { background: %s; color: %s; border-color: #2F7D4A; }
++  .acusete-guia { background: #fff; color: inherit; border-color: var(--naranja); font-weight: 600; }
+ 
+   img.mascota { width: 96px; height: auto; flex: none; }
+   .estado-regalo { border-left: 4px solid; border-radius: 6px; padding: 6px 10px; font-size: 0.85rem; font-weight: 600; }
+@@ -137,8 +142,8 @@ ui <- page_sidebar(
+       , selectizeInput(
+           "personas"
+           , "Personas"
+-          , choices = ejemplo$personas
+-          , selected = ejemplo$personas
++          , choices = inicial$personas
++          , selected = inicial$personas
+           , multiple = TRUE
+           , options = list(
+               create = TRUE
+@@ -152,7 +157,7 @@ ui <- page_sidebar(
+           "digitos"
+           , "Redondear la cuota (mitad hacia arriba)"
+           , choices = opciones_redondeo
+-          , selected = ejemplo$digitos
++          , selected = inicial$digitos
+         )
+       , downloadButton("descargar_todos", "Descargar todos (.zip)", class = "btn-primary")
+       , p(class = "text-muted small", "Cada regalo también tiene su botón para bajar solo ese Excel.")
+@@ -345,22 +350,15 @@ server <- function(input, output, session) {
+     activos(integer(0))
+   }
+ 
+-  # Tarjetas iniciales
+-  observeEvent(TRUE, {
+-    for (i in seq_len(nrow(ejemplo$eventos))) agregar_tarjeta(as.list(ejemplo$eventos[i, ]))
+-  }, once = TRUE)
++  # Parte con un regalo en blanco
++  observeEvent(TRUE, agregar_tarjeta(regalo_vacio()), once = TRUE)
+ 
+-  observeEvent(input$agregar, {
+-    agregar_tarjeta(list(
+-      evento = "Regalo", monto = NA_real_, festejados = "", no_participan = ""
+-      , transferidos = "", datos_transferencia = transferencia_inicial, pagado = FALSE
+-    ))
+-  })
++  observeEvent(input$agregar, agregar_tarjeta(regalo_vacio()))
+ 
+   # Si cambia la lista de personas: actualizar opciones sin perder lo elegido.
+   # Quien entra a un regalo en el que ya hay transferencias queda en "No participan"
+   # (así no cambian las cuotas que otros ya pagaron).
+-  personas_previas <- reactiveVal(ejemplo$personas)
++  personas_previas <- reactiveVal(inicial$personas)
+ 
+   observeEvent(personas(), {
+     nuevas <- setdiff(personas(), personas_previas())
+@@ -454,7 +452,13 @@ server <- function(input, output, session) {
+   # Acusete general: los regalos abiertos con gente pendiente
+   output$acusete <- renderUI({
+     d <- detalle()
+-    req(!inherits(d, "error"))
++    if (inherits(d, "error")) {
++      return(div(
++        class = "acusete acusete-guia"
++        , icon("circle-info"), " Para empezar: agrega a las personas en la barra lateral y completa el regalo. "
++        , span(class = "fw-normal", paste0("(", conditionMessage(d), ")"))
++      ))
++    }
+     pendientes <- resumen_eventos(d, eventos()) %>%
+       dplyr::filter(!pagado, lengths(faltan) > 0)
+ 
+diff --git a/script_reparto.R b/script_reparto.R
+index 79616ed..020dfd3 100644
+--- a/script_reparto.R
++++ b/script_reparto.R
+@@ -1,35 +1,24 @@
+-# Cobro de regalos sin Shiny: mismo cálculo y mismos Excel (uno por regalo) que la app
++# Cobro de regalos sin Shiny (opcional)
++# Las personas y los regalos se ingresan en la app. Este script solo vuelve a
++# leer los Excel que generó la app y los regenera (por ejemplo, para recalcular
++# con otro redondeo). No hay que escribir nombres aquí.
+ 
+ # 1. Funciones ------
+ source("R/reparto.R")
+ 
+-# 2. Datos ------
+-# Opción A: seguir desde los Excel de regalos (o desde la hoja única original)
+-# cfg <- leer_excel(list.files("cobro_regalos", pattern = "\\.xlsx$", full.names = TRUE))
++# 2. Leer los Excel de regalos ------
++# Carpeta con los Excel (ajustable en .Renviron con REPARTO_CARPETA)
++carpeta <- Sys.getenv("REPARTO_CARPETA", "cobro_regalos")
++archivos <- list.files(carpeta, pattern = "\\.xlsx$", full.names = TRUE)
++if (length(archivos) == 0) stop("No hay Excel de regalos en la carpeta '", carpeta, "'.")
+ 
+-# Opción B: escribirlos acá
+-cfg <- list(
+-  personas = c("Ana", "Bea", "Caro", "Dani", "Ema", "Fede", "Gabi", "Hugo", "Iván", "Juli")
+-  , eventos = normalizar_eventos(tibble::tibble(
+-      evento = c("Regalo Iván", "Regalo Gabi")
+-      , monto = c(22000, 24000)
+-      , festejados = c("Iván", "Gabi")
+-      , transferidos = c("Ana; Bea", "")
+-      , datos_transferencia = c(transferencia_por_defecto(), "")
+-      , pagado = c(FALSE, FALSE)
+-    ))
+-  , digitos = 0   # 0 al peso, -1 decena, -2 centena, -3 mil
+-)
++cfg <- leer_excel(archivos)
+ 
+-# 3. Cálculo ------
++# 3. Revisar ------
+ detalle <- calcular_reparto(cfg$personas, cfg$eventos, cfg$digitos)
+ 
+ tabla_reparto(detalle)
+ resumen_eventos(detalle, cfg$eventos)
+ 
+-# 4. Exportar: un Excel por regalo ------
+-# Carpeta de salida (ajustable en .Renviron con REPARTO_CARPETA)
+-carpeta <- Sys.getenv("REPARTO_CARPETA", "cobro_regalos")
+-dir.create(carpeta, showWarnings = FALSE, recursive = TRUE)
+-
+-exportar_regalos(cfg$personas, cfg$eventos, cfg$digitos, carpeta)
++# 4. Regenerar: un Excel por regalo ------
++exportar_regalos(cfg$personas, cfg$eventos, cfg$digitos, file.path(carpeta, "regenerados"))
+-- 
+2.43.0
+

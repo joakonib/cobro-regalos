@@ -1,0 +1,132 @@
+From f44f7784c848b974786fae56a661ca8538f70d3d Mon Sep 17 00:00:00 2001
+From: joakonib <joakonib@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 17:02:31 -0300
+Subject: [PATCH] Montos y acusete calculados en el Excel aunque no se
+ recalcule
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+openxlsx guarda las fórmulas sin su valor: en Vista protegida, la vista
+previa de Teams o el celular se veían vacías. Ahora el archivo trae el
+valor ya calculado y le pide a Excel recalcular todo al abrir.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_016iqsZC1DcUuM9X1dzVskFQ
+---
+ R/reparto.R                   | 67 +++++++++++++++++++++++++++++++++--
+ tests/testthat/test-reparto.R |  9 +++++
+ 2 files changed, 74 insertions(+), 2 deletions(-)
+
+diff --git a/R/reparto.R b/R/reparto.R
+index e386e99..227961f 100644
+--- a/R/reparto.R
++++ b/R/reparto.R
+@@ -2,7 +2,7 @@
+ # Lógica pura (sin Shiny): la usan app.R, script_reparto.R y los tests.
+ 
+ # 1. Paquetes ------
+-pacman::p_load(dplyr, tidyr, purrr, tibble, janitor, openxlsx, readxl)
++pacman::p_load(dplyr, tidyr, purrr, tibble, janitor, openxlsx, readxl, zip)
+ 
+ # Paleta "gatito naranjo" (la usan la app y el Excel)
+ paleta <- list(
+@@ -254,6 +254,63 @@ nombre_archivo <- function(evento, fecha = Sys.Date()) {
+   paste0(base, "_", format(fecha, "%Y-%m-%d"), ".xlsx")
+ }
+ 
++# Guarda en el archivo el valor ya calculado de las fórmulas (openxlsx no lo hace).
++# Sin esto, Excel en Vista protegida, la vista previa de Teams o el celular muestran
++# las celdas vacías. También le pide a Excel recalcular todo al abrir.
++# numeros: c(B2 = 2444, ...); textos: c(E4 = "Faltan por transferir: ...")
++fijar_valores <- function(archivo, numeros = numeric(0), textos = character(0), hoja_xml = "sheet1.xml") {
++  temporal <- file.path(tempdir(), paste0("xlsx_", as.integer(stats::runif(1, 1, 1e9))))
++  dir.create(temporal)
++  on.exit(unlink(temporal, recursive = TRUE), add = TRUE)
++  utils::unzip(archivo, exdir = temporal)
++
++  escapar <- function(x) {
++    x %>%
++      gsub("&", "&amp;", ., fixed = TRUE) %>%
++      gsub("<", "&lt;", ., fixed = TRUE) %>%
++      gsub(">", "&gt;", ., fixed = TRUE)
++  }
++
++  ruta_hoja <- file.path(temporal, "xl", "worksheets", hoja_xml)
++  xml <- paste(readLines(ruta_hoja, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
++  for (celda in names(numeros)) {
++    # número: se quita t="str" (openxlsx marca toda fórmula como texto) y se agrega el valor
++    xml <- sub(paste0('(<c r="', celda, '"[^>]*?) t="str"'), "\\1", xml, perl = TRUE)
++    xml <- sub(
++      paste0('(<c r="', celda, '"[^>]*>)(<f[^>]*>.*?</f>)(</c>)')
++      , paste0("\\1\\2<v>", format(numeros[[celda]], scientific = FALSE, trim = TRUE), "</v>\\3")
++      , xml
++      , perl = TRUE
++    )
++  }
++  for (celda in names(textos)) {
++    xml <- sub(
++      paste0('(<c r="', celda, '"[^>]*>)(<f[^>]*>.*?</f>)(</c>)')
++      , paste0("\\1\\2<v>", gsub("\\", "\\\\", escapar(textos[[celda]]), fixed = TRUE), "</v>\\3")
++      , xml
++      , perl = TRUE
++    )
++  }
++  writeLines(enc2utf8(xml), ruta_hoja, useBytes = TRUE)
++
++  ruta_libro <- file.path(temporal, "xl", "workbook.xml")
++  libro <- paste(readLines(ruta_libro, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
++  if (!grepl("<calcPr", libro, fixed = TRUE)) {
++    ancla <- if (grepl("</definedNames>", libro, fixed = TRUE)) "</definedNames>" else "</sheets>"
++    libro <- sub(ancla, paste0(ancla, '<calcPr fullCalcOnLoad="1"/>'), libro, fixed = TRUE)
++    writeLines(enc2utf8(libro), ruta_libro, useBytes = TRUE)
++  }
++
++  unlink(archivo)
++  zip::zip(
++    archivo
++    , files = list.files(temporal, recursive = TRUE, all.files = TRUE)
++    , root = temporal
++    , include_directories = FALSE
++  )
++  invisible(archivo)
++}
++
+ exportar_regalo <- function(personas, evento, digitos, archivo) {
+   ev <- normalizar_eventos(evento)
+   if (nrow(ev) != 1) stop("exportar_regalo() recibe un solo regalo.", call. = FALSE)
+@@ -370,7 +427,13 @@ exportar_regalo <- function(personas, evento, digitos, archivo) {
+ 
+   openxlsx::activeSheet(wb) <- 1
+   openxlsx::saveWorkbook(wb, archivo, overwrite = TRUE)
+-  invisible(archivo)
++
++  # 6.7 Valores ya calculados (para que se vean sin recalcular) ------
++  fijar_valores(
++    archivo
++    , numeros = purrr::set_names(d$cuota, paste0("B", filas))
++    , textos = c(E4 = texto_faltan(d$persona[!d$transfirio], ev$pagado))
++  )
+ }
+ 
+ # Todos los regalos, cada uno en su archivo. Devuelve las rutas.
+diff --git a/tests/testthat/test-reparto.R b/tests/testthat/test-reparto.R
+index c852d72..5623b40 100644
+--- a/tests/testthat/test-reparto.R
++++ b/tests/testthat/test-reparto.R
+@@ -121,3 +121,12 @@ test_that("lee la hoja única original (valores en vez de fórmulas)", {
+   expect_equal(cfg$eventos$monto, 10000)
+   expect_equal(cfg$eventos$transferidos, "Ana")
+ })
++
++test_that("los montos y el acusete vienen calculados (se ven sin recalcular)", {
++  archivo <- tempfile(fileext = ".xlsx")
++  exportar_regalo(personas, eventos[1, ], 0, archivo)
++  tabla <- readxl::read_excel(archivo, range = readxl::cell_cols("A:B"))
++  expect_equal(tabla[[2]][tabla$Persona == "Caro"], 2444)
++  acusete <- readxl::read_excel(archivo, range = "E4", col_names = FALSE, .name_repair = "minimal")[[1]]
++  expect_match(acusete, "^Faltan por transferir: Caro")
++})
+-- 
+2.43.0
+
