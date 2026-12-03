@@ -1,0 +1,26 @@
+# Copia este archivo como .Renviron (en la misma carpeta) y completa los valores.
+# .Renviron NO se sube al repo (está en .gitignore).
+# En Posit Connect Cloud estas mismas variables se cargan como "secrets".
+
+# 1. Acceso ------
+# Clave para la pestaña "Configurar". Si se deja vacía, cualquiera puede configurar.
+REPARTO_CLAVE=""
+
+# 2. Dónde se guardan los datos ------
+# "local" (Excel en REPARTO_CARPETA) o "googlesheets" (obligatorio si se publica online)
+REPARTO_ALMACEN="local"
+REPARTO_CARPETA="cobro_regalos"
+
+# Solo si REPARTO_ALMACEN="googlesheets"
+# ID: la parte larga de la URL del Sheet (docs.google.com/spreadsheets/d/<ID>/edit)
+REPARTO_GSHEET_ID=""
+# Ruta al .json de la cuenta de servicio, o el contenido completo del .json
+REPARTO_GSHEET_CREDENCIAL=""
+
+# 3. Datos de transferencia (se muestran en la app y en el Excel) ------
+TRANSF_NOMBRE=""
+TRANSF_RUT=""
+TRANSF_BANCO=""
+TRANSF_TIPO_CUENTA=""
+TRANSF_NUMERO_CUENTA=""
+TRANSF_CORREO=""

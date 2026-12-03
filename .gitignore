@@ -1,0 +1,15 @@
+# Secretos y datos (nunca al repo)
+.Renviron
+*.json
+!manifest.json
+cobro_regalos/
+*.xlsx
+
+# R / RStudio
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+rsconnect/
+renv/library/
+renv/staging/
