@@ -121,3 +121,12 @@ test_that("lee la hoja única original (valores en vez de fórmulas)", {
   expect_equal(cfg$eventos$monto, 10000)
   expect_equal(cfg$eventos$transferidos, "Ana")
 })
+
+test_that("los montos y el acusete vienen calculados (se ven sin recalcular)", {
+  archivo <- tempfile(fileext = ".xlsx")
+  exportar_regalo(personas, eventos[1, ], 0, archivo)
+  tabla <- readxl::read_excel(archivo, range = readxl::cell_cols("A:B"))
+  expect_equal(tabla[[2]][tabla$Persona == "Caro"], 2444)
+  acusete <- readxl::read_excel(archivo, range = "E4", col_names = FALSE, .name_repair = "minimal")[[1]]
+  expect_match(acusete, "^Faltan por transferir: Caro")
+})
