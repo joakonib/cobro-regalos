@@ -4,7 +4,7 @@
 # Carpeta donde script_reparto.R deja los Excel
 REPARTO_CARPETA="cobro_regalos"
 
-# Datos de transferencia por defecto (en la app se pueden cambiar en cada cobro)
+# Datos de transferencia por defecto para regalos nuevos (en la app se cambian en cada regalo)
 TRANSF_NOMBRE=""
 TRANSF_RUT=""
 TRANSF_BANCO=""

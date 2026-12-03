@@ -4,13 +4,13 @@
 source(file.path("..", "..", "R", "reparto.R"), chdir = TRUE)
 
 personas <- c("Ana", "Bea", "Caro", "Dani", "Ema", "Fede", "Gabi", "Hugo", "Iván", "Juli")
-eventos <- tibble::tibble(
+eventos <- normalizar_eventos(tibble::tibble(
   evento = c("Regalo Iván", "Regalo Gabi")
   , monto = c(22000, 24000)
   , festejados = c("Iván", "Gabi")
-  , no_participan = c("", "")
-)
-transf <- list(nombre = "Nombre de prueba", banco = "Banco de prueba")
+  , transferidos = c("Ana; Bea", "")
+  , datos_transferencia = c("Hugo\nBanco X", "Ana\nBanco Y")
+))
 
 # 2. Redondeo ------
 test_that("redondea la mitad hacia arriba, no al par como round()", {
@@ -48,35 +48,55 @@ test_that("avisa errores de ingreso", {
   expect_error(calcular_reparto(personas, ev_todos), "no queda nadie")
 })
 
-# 4. Acusete ------
-test_that("faltan por transferir: solo quien debe algo y no ha transferido", {
+# 4. Transferencias, acusete y regalos cerrados ------
+test_that("cada regalo tiene sus propias transferencias", {
   d <- calcular_reparto(personas, eventos)
-  expect_equal(faltan_por_transferir(d, setdiff(personas, c("Bea", "Dani"))), c("Bea", "Dani"))
+  expect_equal(faltan_por_transferir(d, "Regalo Iván"), setdiff(personas, c("Iván", "Ana", "Bea")))
+  expect_equal(faltan_por_transferir(d, "Regalo Gabi"), setdiff(personas, "Gabi"))
   expect_equal(texto_faltan(c("Bea", "Dani")), "Faltan por transferir: Bea, Dani")
   expect_equal(texto_faltan(character(0)), "Todos transfirieron")
 
-  # Quien no paga nada no aparece aunque no haya transferido
-  ev <- tibble::tibble(evento = "Regalo Ana", monto = 9000, festejados = "Ana", no_participan = "")
-  d2 <- calcular_reparto(personas, ev)
-  expect_false("Ana" %in% faltan_por_transferir(d2, character(0)))
+  t <- tabla_reparto(d)
+  expect_equal(t$Pendiente[t$Persona == "Ana"], 2667)
+  expect_equal(t$Pendiente[t$Persona == "Caro"], 2444 + 2667)
+})
+
+test_that("un regalo cerrado no tiene pendientes", {
+  ev <- eventos
+  ev$cerrado[1] <- TRUE
+  d <- calcular_reparto(personas, ev)
+  expect_length(faltan_por_transferir(d, "Regalo Iván"), 0)
+  expect_equal(texto_faltan(character(0), cerrado = TRUE), "Cerrado: todo cancelado")
+  r <- resumen_eventos(d, ev)
+  expect_equal(r$por_recaudar[r$evento == "Regalo Iván"], 0)
 })
 
 # 5. Excel ------
-test_that("exportar y volver a leer da lo mismo", {
+test_that("una pestaña por regalo y se vuelve a leer igual", {
   archivo <- tempfile(fileext = ".xlsx")
-  exportar_excel(personas, eventos, 0, archivo, transferidos = c("Ana", "Bea"), transferencia = transf)
+  ev <- eventos
+  ev$cerrado[2] <- TRUE
+  exportar_excel(personas, ev, 0, archivo)
+
+  hojas <- readxl::excel_sheets(archivo)
+  expect_true(all(c("Resumen", "Regalo Iván", "Regalo Gabi") %in% hojas))
+
+  hoja <- readxl::read_excel(archivo, sheet = "Regalo Iván", range = readxl::cell_cols("A:C"), col_types = "text")
+  expect_equal(names(hoja), c("Persona", "Monto a transferir", "Transferido"))
+  expect_equal(hoja$Transferido[hoja$Persona == "Ana"], "si")
+  expect_false("Iván" %in% hoja$Persona)
 
   cfg <- leer_excel(archivo)
   expect_equal(cfg$personas, personas)
-  expect_equal(cfg$eventos, eventos)
-  expect_equal(cfg$transferidos, c("Ana", "Bea"))
-
-  hoja <- readxl::read_excel(archivo, sheet = "Hoja1", col_names = FALSE, col_types = "text", .name_repair = "minimal")
-  expect_equal(as.character(unlist(hoja[1, 1:5])), c("Persona", "Regalo Iván", "Regalo Gabi", "Total a transferir", "Transferido"))
-  expect_equal(hoja[[1]][length(personas) + 2], "Total")
+  expect_equal(cfg$eventos, ev %>% mutate(transferidos = c("Ana; Bea", unir_nombres(setdiff(personas, "Gabi")))))
 })
 
-test_that("lee el Excel con la estructura original (valores en vez de fórmulas)", {
+test_that("nombres de pestaña válidos y únicos", {
+  expect_equal(nombres_hojas(c("Regalo: [Ana]", "Regalo: [Ana]", "Resumen")), c("Regalo Ana", "Regalo Ana 2", "Resumen 2"))
+  expect_lte(max(nchar(nombres_hojas(strrep("x", 50)))), 31)
+})
+
+test_that("lee la hoja única original (valores en vez de fórmulas)", {
   archivo <- tempfile(fileext = ".xlsx")
   wb <- openxlsx::createWorkbook()
   openxlsx::addWorksheet(wb, "Hoja1")
@@ -94,5 +114,5 @@ test_that("lee el Excel con la estructura original (valores en vez de fórmulas)
   expect_equal(cfg$personas, c("Ana", "Bea", "Iván"))
   expect_equal(cfg$eventos$festejados, "Iván")
   expect_equal(cfg$eventos$monto, 10000)
-  expect_equal(cfg$transferidos, c("Ana", "Iván"))
+  expect_equal(cfg$eventos$transferidos, "Ana")
 })
